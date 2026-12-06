@@ -1,0 +1,2719 @@
+package com.li.localplayer.ui
+
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.li.localplayer.data.FolderEntity
+import com.li.localplayer.data.MediaEntity
+import com.li.localplayer.data.PlaylistTrackEntity
+import com.li.localplayer.data.PlaylistWithCount
+import com.li.localplayer.ui.theme.AppTheme
+import com.li.localplayer.util.formatDuration
+import com.li.localplayer.util.formatSize
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+
+private enum class MediaFilter(val label: String, val icon: ImageVector) {
+    All("全部", Icons.AutoMirrored.Filled.QueueMusic),
+    Audio("音频", Icons.Filled.MusicNote),
+    Video("视频", Icons.Filled.Movie)
+}
+
+@Composable
+fun AppRoot(
+    vm: PlayerViewModel,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit
+) {
+    val context = LocalContext.current
+    val folders by vm.folders.collectAsStateWithLifecycle()
+    val media by vm.media.collectAsStateWithLifecycle()
+    val state by vm.playerState.collectAsStateWithLifecycle()
+    val cover by vm.cover.collectAsStateWithLifecycle()
+    val details by vm.details.collectAsStateWithLifecycle()
+    val background by vm.background.collectAsStateWithLifecycle()
+    val sleep by vm.sleep.collectAsStateWithLifecycle()
+    val scanning by vm.scanning.collectAsStateWithLifecycle()
+    val playlists by vm.playlists.collectAsStateWithLifecycle()
+
+    var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var showFolders by remember { mutableStateOf(false) }
+    var showPlaylists by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val isWide = LocalConfiguration.current.screenWidthDp >= 600
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            vm.addFolder(uri)
+        }
+    }
+
+    val showToast: (String) -> Unit = { msg ->
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    BackHandler(enabled = showPlayer || showFolders || showPlaylists || showSettings) {
+        when {
+            showSettings -> showSettings = false
+            showPlaylists -> showPlaylists = false
+            showFolders -> showFolders = false
+            else -> showPlayer = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+    AnimatedContent(
+        targetState = showPlayer,
+        transitionSpec = {
+            if (targetState) {
+                (fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 16 }) togetherWith
+                    fadeOut(tween(130))
+            } else {
+                fadeIn(tween(180)) togetherWith
+                    (fadeOut(tween(150)) + slideOutVertically(tween(210)) { it / 18 })
+            }
+        },
+        label = "root"
+    ) { expanded ->
+        if (expanded) {
+            NowPlayingScreen(
+                state = state,
+                controller = vm.mediaController(),
+                sleep = sleep,
+                cover = cover.bitmap,
+                coverStatus = cover.status,
+                details = details,
+                background = background,
+                onFetchCover = vm::fetchCover,
+                onBack = { showPlayer = false },
+                onToggle = vm::togglePlayPause,
+                onNext = vm::next,
+                onPrevious = vm::previous,
+                onSeekFraction = vm::seekToFraction,
+                onSeekBy = vm::seekBy,
+                onSetVideoMode = vm::setVideoMode,
+                onCycleSpeed = vm::cycleSpeed,
+                onCycleLoopMode = vm::cycleLoopMode,
+                onSelectQueueItem = vm::skipToQueueItem,
+                onSetSleepMinutes = vm::setSleepMinutes,
+                onSleepEndOfTrack = vm::setSleepEndOfTrack,
+                onClearSleep = vm::clearSleepTimer
+            )
+        } else {
+            if (isWide) {
+                DualPaneScreen(
+                    folders = folders,
+                    media = media,
+                    state = state,
+                    cover = cover.bitmap,
+                    scanning = scanning,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onOpenSettings = { showSettings = true },
+                    onAddFolder = { folderPicker.launch(null) },
+                    onPlay = vm::play,
+                    onPlayNext = { entity -> vm.playNext(entity) == PlayNextResult.Added },
+                    onRemoveFromQueue = vm::removeFromQueue,
+                    playlists = playlists,
+                    playlistTracks = vm::playlistTracks,
+                    onAddToPlaylist = { id, uris ->
+                        vm.addToPlaylist(id, uris) { count ->
+                            showToast(
+                                if (count > 0) "已加入 $count 首到歌单" else "这些文件已在歌单中"
+                            )
+                        }
+                    },
+                    onCreatePlaylistWithTracks = { name, uris ->
+                        vm.createPlaylistWithTracks(name, uris) { count ->
+                            showToast("已新建歌单「$name」，加入 $count 首")
+                        }
+                    },
+                    onCreatePlaylist = { name ->
+                        vm.createPlaylist(name) { showToast("已新建歌单「$name」") }
+                    },
+                    onPlayPlaylist = { id, index -> vm.playPlaylist(id, index) },
+                    onRemoveFromPlaylist = { id, uri -> vm.removeFromPlaylist(id, uri) },
+                    onReorderPlaylist = vm::reorderPlaylist,
+                    onDeletePlaylist = { id ->
+                        vm.deletePlaylist(id)
+                        showToast("已删除歌单")
+                    },
+                    onDeleteFiles = { uris ->
+                        vm.deleteMedia(uris) { count ->
+                            Toast.makeText(
+                                context,
+                                if (count > 0) "已删除 $count 个文件" else "未能删除所选文件",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onOpenPlayer = { showPlayer = true },
+                    onToggle = vm::togglePlayPause,
+                    onNext = vm::next
+                )
+            } else {
+            LibraryScreen(
+                folders = folders,
+                media = media,
+                state = state,
+                cover = cover.bitmap,
+                scanning = scanning,
+                darkTheme = darkTheme,
+                onToggleTheme = onToggleTheme,
+                onOpenSettings = { showSettings = true },
+                onAddFolder = { folderPicker.launch(null) },
+                onManageFolders = { showFolders = true },
+                onPlay = vm::play,
+                onPlayNext = { entity ->
+                    val result = vm.playNext(entity)
+                    val message = when (result) {
+                        PlayNextResult.Added -> "已添加到下一首"
+                        PlayNextResult.AlreadyPresent -> "已在播放列表中"
+                        PlayNextResult.Failed -> "播放器还没准备好"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    result == PlayNextResult.Added
+                },
+                onRemoveFromQueue = { entity ->
+                    val removed = vm.removeFromQueue(entity)
+                    if (removed) {
+                        Toast.makeText(context, "已从播放列表移除", Toast.LENGTH_SHORT).show()
+                    }
+                    removed
+                },
+                onAddToPlaylist = { id, uris ->
+                    vm.addToPlaylist(id, uris) { count ->
+                        showToast(
+                            if (count > 0) "已加入 $count 首到歌单" else "这些文件已在歌单中"
+                        )
+                    }
+                },
+                onCreatePlaylistWithTracks = { name, uris ->
+                    vm.createPlaylistWithTracks(name, uris) { count ->
+                        showToast("已新建歌单「$name」，加入 $count 首")
+                    }
+                },
+                onCreatePlaylist = { name ->
+                    vm.createPlaylist(name) { showToast("已新建歌单「$name」") }
+                },
+                onPlayPlaylist = { id -> vm.playPlaylist(id) },
+                onDeletePlaylist = { id ->
+                    vm.deletePlaylist(id)
+                    showToast("已删除歌单")
+                },
+                onOpenPlaylists = { showPlaylists = true },
+                playlists = playlists,
+                playlistTracks = vm::playlistTracks,
+                onPlayPlaylistAt = { id, index -> vm.playPlaylist(id, index) },
+                onDeleteFiles = { uris ->
+                    vm.deleteMedia(uris) { count ->
+                        Toast.makeText(
+                            context,
+                            if (count > 0) "已删除 $count 个文件" else "未能删除所选文件",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onOpenPlayer = { showPlayer = true },
+                onToggle = vm::togglePlayPause,
+                onNext = vm::next
+            )
+            }
+        }
+    }
+
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(240)) { it / 8 },
+            exit = fadeOut(tween(140)) + slideOutHorizontally(tween(200)) { it / 10 }
+        ) {
+            SettingsScreen(
+                background = background,
+                onBack = { showSettings = false },
+                onSelectMode = vm::setBackgroundMode,
+                onTransparencyChange = vm::setBackgroundTransparency,
+                onPickImage = vm::setCustomBackground,
+                onRemoveImage = vm::removeCustomBackground
+            )
+        }
+    }
+
+    if (showFolders) {
+        FolderSheet(
+            folders = folders,
+            onDismiss = { showFolders = false },
+            onAddFolder = {
+                showFolders = false
+                folderPicker.launch(null)
+            },
+            onRemove = vm::removeFolder
+        )
+    }
+
+    if (showPlaylists) {
+        PlaylistManageSheet(
+            playlists = playlists,
+            media = media,
+            playlistTracks = vm::playlistTracks,
+            onDismiss = { showPlaylists = false },
+            onPlayTrack = { id, index ->
+                showPlaylists = false
+                vm.playPlaylist(id, index)
+            },
+            onCreate = { name ->
+                vm.createPlaylist(name) { showToast("已新建歌单「$name」") }
+            },
+            onDelete = { id ->
+                vm.deletePlaylist(id)
+                showToast("已删除歌单")
+            }
+        )
+    }
+}
+
+@Composable
+private fun LibraryScreen(
+    folders: List<FolderEntity>,
+    media: List<MediaEntity>,
+    state: PlayerUiState,
+    cover: android.graphics.Bitmap?,
+    scanning: Boolean,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddFolder: () -> Unit,
+    onManageFolders: () -> Unit,
+    onPlay: (MediaEntity) -> Unit,
+    onPlayNext: (MediaEntity) -> Boolean,
+    onRemoveFromQueue: (MediaEntity) -> Boolean,
+    playlists: List<PlaylistWithCount>,
+    onOpenPlaylists: () -> Unit,
+    onAddToPlaylist: (Long, List<String>) -> Unit,
+    onCreatePlaylistWithTracks: (String, List<String>) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onPlayPlaylist: (Long) -> Unit,
+    onDeletePlaylist: (Long) -> Unit,
+    playlistTracks: (Long) -> Flow<List<PlaylistTrackEntity>>,
+    onPlayPlaylistAt: (Long, Int) -> Unit,
+    onDeleteFiles: (List<String>) -> Unit,
+    onOpenPlayer: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit
+) {
+    val colors = AppTheme.colors
+    var filter by rememberSaveable { mutableStateOf(MediaFilter.All) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf(setOf<String>()) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pickerUris by remember { mutableStateOf<List<String>?>(null) }
+    var createWithUris by remember { mutableStateOf<List<String>?>(null) }
+    var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showFolderScope by remember { mutableStateOf(false) }
+    var showPlaylistScope by remember { mutableStateOf(false) }
+
+    val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+    LaunchedEffect(playlists, selectedPlaylistId) {
+        if (selectedPlaylistId != null && playlists.none { it.id == selectedPlaylistId }) {
+            selectedPlaylistId = null
+        }
+    }
+    val trackFlow = remember(selectedPlaylistId) {
+        selectedPlaylistId?.let { playlistTracks(it) } ?: emptyFlow()
+    }
+    val playlistRows by trackFlow.collectAsStateWithLifecycle(emptyList())
+    val playlistTracksMedia = remember(playlistRows, media) {
+        val byUri = media.associateBy { it.uri }
+        playlistRows.mapNotNull { byUri[it.uri] }
+    }
+    val visiblePlaylistTracks = remember(playlistTracksMedia, filter) {
+        when (filter) {
+            MediaFilter.All -> playlistTracksMedia
+            MediaFilter.Audio -> playlistTracksMedia.filter { !it.isVideo }
+            MediaFilter.Video -> playlistTracksMedia.filter { it.isVideo }
+        }
+    }
+    LaunchedEffect(folders, selectedFolder) {
+        if (selectedFolder != null && folders.none { it.name == selectedFolder }) {
+            selectedFolder = null
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(colors.paper)) {
+        if (selectionMode) {
+            SelectionHeader(
+                count = selectedUris.size,
+                onExit = {
+                    selectionMode = false
+                    selectedUris = emptySet()
+                }
+            )
+        } else {
+            LibraryHeader(
+                total = media.size,
+                darkTheme = darkTheme,
+                onToggleTheme = onToggleTheme,
+                onSettings = onOpenSettings,
+                onAdd = onAddFolder,
+                onManage = onManageFolders
+            )
+
+            val scopeLabel = when {
+                selectedPlaylist != null -> "歌单 · ${selectedPlaylist.name}"
+                selectedFolder != null -> "文件夹 · $selectedFolder"
+                else -> null
+            }
+            if (scopeLabel != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.accentSoft)
+                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (selectedPlaylist != null) {
+                                Icons.AutoMirrored.Filled.QueueMusic
+                            } else {
+                                Icons.Filled.FolderOpen
+                            },
+                            contentDescription = null,
+                            tint = colors.accentText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = scopeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "清除范围",
+                            tint = colors.accentText,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable {
+                                    selectedFolder = null
+                                    selectedPlaylistId = null
+                                }
+                        )
+                    }
+                }
+            }
+
+            if (scanning) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .height(2.dp)
+                        .clip(CircleShape),
+                    color = colors.accentText,
+                    trackColor = colors.accentSoft
+                )
+                Text(
+                    text = "正在扫描文件夹…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    modifier = Modifier.padding(start = 20.dp, top = 8.dp)
+                )
+            }
+        }
+
+        if (selectedPlaylist != null) {
+            val playlist = selectedPlaylist
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+            ) {
+                if (visiblePlaylistTracks.isEmpty()) {
+                    item(key = "playlist-empty") {
+                        Text(
+                            text = if (playlistTracksMedia.isEmpty()) {
+                                "这个歌单还没有曲目，先在媒体库里长按文件加入"
+                            } else {
+                                "当前筛选下没有内容"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted,
+                            modifier = Modifier.padding(24.dp)
+                        )
+                    }
+                }
+                itemsIndexed(
+                    items = visiblePlaylistTracks,
+                    key = { _, entity -> entity.uri }
+                ) { index, entity ->
+                    val isSelected = entity.uri in selectedUris
+                    MediaRow(
+                        entity = entity,
+                        isCurrent = entity.uri == state.mediaId,
+                        isPlaying = state.isPlaying && entity.uri == state.mediaId,
+                        selectionMode = selectionMode,
+                        selected = isSelected,
+                        onClick = {
+                            if (selectionMode) {
+                                selectedUris = if (isSelected) {
+                                    selectedUris - entity.uri
+                                } else {
+                                    selectedUris + entity.uri
+                                }
+                            } else {
+                                val absoluteIndex = playlistTracksMedia.indexOfFirst { it.uri == entity.uri }
+                                onPlayPlaylistAt(
+                                    playlist.id,
+                                    if (absoluteIndex >= 0) absoluteIndex else index
+                                )
+                            }
+                        },
+                        onLongClick = {
+                            if (!selectionMode) {
+                                selectionMode = true
+                                selectedUris = selectedUris + entity.uri
+                            }
+                        },
+                        onToggleSelect = {
+                            selectedUris = if (isSelected) {
+                                selectedUris - entity.uri
+                            } else {
+                                selectedUris + entity.uri
+                            }
+                        },
+                        onPlayNext = { onPlayNext(entity) },
+                        onRemoveFromQueue = { onRemoveFromQueue(entity) }
+                    )
+                }
+            }
+        } else {
+            AnimatedContent(
+                targetState = filter to selectedFolder,
+                modifier = Modifier.weight(1f),
+                transitionSpec = {
+                    val direction = if (targetState.first.ordinal >= initialState.first.ordinal) 1 else -1
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) {
+                        direction * it / 22
+                    }) togetherWith fadeOut(tween(110))
+                },
+                label = "mediaFilter"
+            ) { target ->
+                val currentFilter = target.first
+                val folderScope = target.second
+                val scoped = if (folderScope == null) {
+                    media
+                } else {
+                    media.filter { it.folderName == folderScope }
+                }
+                val currentMedia = when (currentFilter) {
+                    MediaFilter.All -> scoped
+                    MediaFilter.Audio -> scoped.filter { !it.isVideo }
+                    MediaFilter.Video -> scoped.filter { it.isVideo }
+                }
+                val currentGroups = currentMedia.groupBy { it.folderName }
+                Box(Modifier.fillMaxSize()) {
+                    if (currentMedia.isEmpty() && !scanning) {
+                        EmptyLibrary(onAdd = onAddFolder, hasFolders = folders.isNotEmpty())
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
+                        ) {
+                            currentGroups.forEach { (folder, items) ->
+                                item(key = "header-$folder") {
+                                    FolderHeader(name = folder, count = items.size)
+                                }
+                                items(items = items, key = { it.uri }) { entity ->
+                                    val isSelected = entity.uri in selectedUris
+                                    MediaRow(
+                                        entity = entity,
+                                        isCurrent = entity.uri == state.mediaId,
+                                        isPlaying = state.isPlaying && entity.uri == state.mediaId,
+                                        selectionMode = selectionMode,
+                                        selected = isSelected,
+                                        onClick = {
+                                            if (selectionMode) {
+                                                selectedUris = if (isSelected) {
+                                                    selectedUris - entity.uri
+                                                } else {
+                                                    selectedUris + entity.uri
+                                                }
+                                            } else {
+                                                onPlay(entity)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!selectionMode) {
+                                                selectionMode = true
+                                                selectedUris = selectedUris + entity.uri
+                                            }
+                                        },
+                                        onToggleSelect = {
+                                            selectedUris = if (isSelected) {
+                                                selectedUris - entity.uri
+                                            } else {
+                                                selectedUris + entity.uri
+                                            }
+                                        },
+                                        onPlayNext = { onPlayNext(entity) },
+                                        onRemoveFromQueue = { onRemoveFromQueue(entity) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (selectionMode) {
+            SelectionActions(
+                count = selectedUris.size,
+                onAddToPlaylist = {
+                    if (selectedUris.isNotEmpty()) pickerUris = selectedUris.toList()
+                },
+                onDelete = {
+                    if (selectedUris.isNotEmpty()) showDeleteConfirm = true
+                },
+                modifier = Modifier.navigationBarsPadding()
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) {
+                if (state.hasItem) {
+                    MiniPlayer(
+                        state = state,
+                        cover = cover,
+                        onOpen = onOpenPlayer,
+                        onToggle = onToggle,
+                        onNext = onNext
+                    )
+                }
+                val playlistScopeActive = selectedPlaylist != null
+                BottomFilterNav(
+                    selected = filter,
+                    onSelect = { filter = it },
+                    folderActive = selectedFolder != null,
+                    playlistActive = playlistScopeActive,
+                    onFolders = { showFolderScope = true },
+                    onPlaylists = {
+                        if (playlists.isEmpty()) onOpenPlaylists() else showPlaylistScope = true
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 6.dp, bottom = 10.dp)
+                )
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.raised,
+            title = { Text("删除文件") },
+            text = {
+                Text("将从手机中永久删除选中的 ${selectedUris.size} 个文件，此操作无法撤销。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteFiles(selectedUris.toList())
+                        selectionMode = false
+                        selectedUris = emptySet()
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    pickerUris?.let { uris ->
+        PlaylistPickerSheet(
+            playlists = playlists,
+            onDismiss = { pickerUris = null },
+            onPick = { id ->
+                onAddToPlaylist(id, uris)
+                pickerUris = null
+                selectionMode = false
+                selectedUris = emptySet()
+            },
+            onCreateNew = {
+                pickerUris = null
+                createWithUris = uris
+            }
+        )
+    }
+
+    createWithUris?.let { uris ->
+        PlaylistNameDialog(
+            title = "新建歌单",
+            onDismiss = { createWithUris = null },
+            onConfirm = { name ->
+                onCreatePlaylistWithTracks(name, uris)
+                createWithUris = null
+                selectionMode = false
+                selectedUris = emptySet()
+            }
+        )
+    }
+
+    if (showFolderScope) {
+        ScopeSheet(
+            title = "选择文件夹",
+            options = listOf("全部文件夹") + folders.map { it.name },
+            selectedIndex = if (selectedFolder == null) {
+                0
+            } else {
+                folders.indexOfFirst { it.name == selectedFolder } + 1
+            },
+            onSelect = { index ->
+                selectedPlaylistId = null
+                selectedFolder = if (index == 0) null else folders[index - 1].name
+                showFolderScope = false
+            },
+            onDismiss = { showFolderScope = false }
+        )
+    }
+
+    if (showPlaylistScope) {
+        ScopeSheet(
+            title = "选择歌单",
+            options = listOf("返回媒体库") + playlists.map { it.name },
+            selectedIndex = if (selectedPlaylistId == null) {
+                0
+            } else {
+                playlists.indexOfFirst { it.id == selectedPlaylistId } + 1
+            },
+            onSelect = { index ->
+                selectedFolder = null
+                selectedPlaylistId = if (index == 0) null else playlists[index - 1].id
+                showPlaylistScope = false
+            },
+            onDismiss = { showPlaylistScope = false }
+        )
+    }
+}
+
+@Composable
+private fun SelectionHeader(count: Int, onExit: () -> Unit) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 8.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onExit) {
+            Icon(Icons.Filled.Close, contentDescription = "退出选择", tint = colors.ink)
+        }
+        Spacer(Modifier.width(4.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "已选择 $count 项",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.accentDeep
+            )
+            Text(
+                text = "点击文件继续选择",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionActions(
+    count: Int,
+    onAddToPlaylist: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Surface(
+        color = colors.raised,
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accentText
+                )
+            }
+            Button(
+                onClick = onAddToPlaylist,
+                enabled = count > 0,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent
+                )
+            ) {
+                Text("加入歌单")
+            }
+            Button(
+                onClick = onDelete,
+                enabled = count > 0,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                    contentColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text("删除文件")
+            }
+        }
+    }
+}
+
+private enum class DualTab(val label: String) {
+    Folders("文件夹"),
+    Playlist("播放列表")
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DualPaneScreen(
+    folders: List<FolderEntity>,
+    media: List<MediaEntity>,
+    state: PlayerUiState,
+    cover: android.graphics.Bitmap?,
+    scanning: Boolean,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddFolder: () -> Unit,
+    onPlay: (MediaEntity) -> Unit,
+    onPlayNext: (MediaEntity) -> Boolean,
+    onRemoveFromQueue: (MediaEntity) -> Boolean,
+    playlists: List<PlaylistWithCount>,
+    playlistTracks: (Long) -> Flow<List<PlaylistTrackEntity>>,
+    onAddToPlaylist: (Long, List<String>) -> Unit,
+    onCreatePlaylistWithTracks: (String, List<String>) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onPlayPlaylist: (Long, Int) -> Unit,
+    onRemoveFromPlaylist: (Long, String) -> Unit,
+    onReorderPlaylist: (Long, List<String>) -> Unit,
+    onDeletePlaylist: (Long) -> Unit,
+    onDeleteFiles: (List<String>) -> Unit,
+    onOpenPlayer: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("dual_pane", Context.MODE_PRIVATE) }
+    var tab by rememberSaveable { mutableStateOf(DualTab.Playlist) }
+    var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var mediaFilter by rememberSaveable { mutableStateOf(MediaFilter.All) }
+    var splitFraction by remember { mutableStateOf(prefs.getFloat("split", 0.36f)) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf(setOf<String>()) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pickerUris by remember { mutableStateOf<List<String>?>(null) }
+    var createWithUris by remember { mutableStateOf<List<String>?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var pendingDeletePlaylist by remember { mutableStateOf<PlaylistWithCount?>(null) }
+    var pendingRemoveTrack by remember { mutableStateOf<MediaEntity?>(null) }
+
+    val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+        ?: playlists.firstOrNull()
+
+    LaunchedEffect(playlists) {
+        if (playlists.isNotEmpty() && playlists.none { it.id == selectedPlaylistId }) {
+            selectedPlaylistId = playlists.first().id
+        }
+    }
+
+    val trackFlow = remember(selectedPlaylist?.id) {
+        selectedPlaylist?.let { playlistTracks(it.id) } ?: emptyFlow()
+    }
+    val tracks by trackFlow.collectAsStateWithLifecycle(emptyList())
+    var orderedUris by remember(selectedPlaylist?.id) { mutableStateOf(tracks.map { it.uri }) }
+    LaunchedEffect(tracks) { orderedUris = tracks.map { it.uri } }
+    val orderedTracks = remember(orderedUris, media) {
+        val byUri = media.associateBy { it.uri }
+        orderedUris.mapNotNull { byUri[it] }
+    }
+    var dragUri by remember { mutableStateOf<String?>(null) }
+    var dragDelta by remember { mutableStateOf(0f) }
+    val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+
+    val folderCounts = remember(media) { media.groupingBy { it.folderName }.eachCount() }
+    val rightFiles = remember(media, selectedFolder, mediaFilter) {
+        val scoped = if (selectedFolder == null) {
+            media
+        } else {
+            media.filter { it.folderName == selectedFolder }
+        }
+        when (mediaFilter) {
+            MediaFilter.All -> scoped
+            MediaFilter.Audio -> scoped.filter { !it.isVideo }
+            MediaFilter.Video -> scoped.filter { it.isVideo }
+        }
+    }
+    val selectedEntities = remember(media, selectedUris) {
+        media.filter { it.uri in selectedUris }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.paper)) {
+        val density = LocalDensity.current
+        val totalPx = with(density) { maxWidth.toPx() }
+        val splitWidth = maxWidth * splitFraction
+        val haptics = LocalHapticFeedback.current
+
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+
+                // ===== 左栏：文件夹 / 播放列表 =====
+                Column(
+                    Modifier
+                        .width(splitWidth)
+                        .fillMaxHeight()
+                        .background(colors.raised)
+                ) {
+                    if (selectionMode) {
+                        SelectionHeader(
+                            count = selectedUris.size,
+                            onExit = {
+                                selectionMode = false
+                                selectedUris = emptySet()
+                            }
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DualTab.entries.forEach { entry ->
+                                val active = tab == entry
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (active) colors.accentSoft else colors.tile)
+                                        .clickable { tab = entry }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = entry.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (active) colors.accentText else colors.muted
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (scanning) {
+                        Text(
+                            text = "正在扫描文件夹…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        if (tab == DualTab.Folders) {
+                            item(key = "all") {
+                                DualEntry(
+                                    label = "全部文件",
+                                    count = media.size,
+                                    selected = selectedFolder == null,
+                                    onClick = { selectedFolder = null }
+                                )
+                            }
+                            items(folders, key = { it.treeUri }) { folder ->
+                                DualEntry(
+                                    label = folder.name,
+                                    count = folderCounts[folder.name] ?: 0,
+                                    selected = selectedFolder == folder.name,
+                                    onClick = { selectedFolder = folder.name }
+                                )
+                            }
+                            item(key = "add") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onAddFolder)
+                                        .padding(horizontal = 22.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add,
+                                        contentDescription = null,
+                                        tint = colors.accentText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "添加文件夹",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.accentText
+                                    )
+                                }
+                            }
+                        } else {
+                            items(playlists, key = { it.id }) { playlist ->
+                                DualEntry(
+                                    label = playlist.name,
+                                    count = playlist.trackCount,
+                                    selected = playlist.id == selectedPlaylist?.id,
+                                    onClick = { selectedPlaylistId = playlist.id },
+                                    onLongClick = { pendingDeletePlaylist = playlist }
+                                )
+                            }
+                            if (playlists.isEmpty()) {
+                                item(key = "playlist-empty") {
+                                    Text(
+                                        text = "还没有歌单，新建一个把喜欢的节目收在一起",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.muted,
+                                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                            item(key = "playlist-new") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showCreateDialog = true }
+                                        .padding(horizontal = 22.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add,
+                                        contentDescription = null,
+                                        tint = colors.accentText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = "新建歌单",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.accentText
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ===== 中间分隔条：长按后左右拖动调宽度 =====
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(16.dp)
+                        .pointerInput(totalPx) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    splitFraction =
+                                        (splitFraction + dragAmount.x / totalPx).coerceIn(0.24f, 0.6f)
+                                },
+                                onDragEnd = {
+                                    prefs.edit().putFloat("split", splitFraction).apply()
+                                },
+                                onDragCancel = {
+                                    prefs.edit().putFloat("split", splitFraction).apply()
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(colors.hairline)
+                    )
+                    Box(
+                        Modifier
+                            .width(8.dp)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.accentSoft)
+                    )
+                }
+
+                // ===== 右栏：对应内容 =====
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (tab == DualTab.Folders) {
+                                    selectedFolder ?: "全部文件"
+                                } else {
+                                    selectedPlaylist?.name ?: "歌单"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.accentDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (tab == DualTab.Folders) {
+                                    "${rightFiles.size} 个文件"
+                                } else {
+                                    "${orderedTracks.size} 首"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted
+                            )
+                        }
+                        IconButton(onClick = onToggleTheme) {
+                            Icon(
+                                imageVector = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = "切换主题",
+                                tint = colors.accentText
+                            )
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "设置",
+                                tint = colors.accentText
+                            )
+                        }
+                    }
+
+                    Box(Modifier.weight(1f)) {
+                        if (tab == DualTab.Folders) {
+                            if (rightFiles.isEmpty()) {
+                                Text(
+                                    text = "这个范围里还没有文件",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted,
+                                    modifier = Modifier.padding(24.dp)
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 12.dp)
+                                ) {
+                                    items(items = rightFiles, key = { it.uri }) { entity ->
+                                        val isSelected = entity.uri in selectedUris
+                                        MediaRow(
+                                            entity = entity,
+                                            isCurrent = entity.uri == state.mediaId,
+                                            isPlaying = state.isPlaying && entity.uri == state.mediaId,
+                                            selectionMode = selectionMode,
+                                            selected = isSelected,
+                                            onClick = {
+                                                if (selectionMode) {
+                                                    selectedUris = if (isSelected) {
+                                                        selectedUris - entity.uri
+                                                    } else {
+                                                        selectedUris + entity.uri
+                                                    }
+                                                } else {
+                                                    onPlay(entity)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (!selectionMode) {
+                                                    selectionMode = true
+                                                    selectedUris = selectedUris + entity.uri
+                                                }
+                                            },
+                                            onToggleSelect = {
+                                                selectedUris = if (isSelected) {
+                                                    selectedUris - entity.uri
+                                                } else {
+                                                    selectedUris + entity.uri
+                                                }
+                                            },
+                                            onPlayNext = { onPlayNext(entity) },
+                                            onRemoveFromQueue = { onRemoveFromQueue(entity) }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val playlist = selectedPlaylist
+                            if (playlist == null) {
+                                Text(
+                                    text = "还没有歌单，在左侧新建一个",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted,
+                                    modifier = Modifier.padding(24.dp)
+                                )
+                            } else if (orderedTracks.isEmpty()) {
+                                Text(
+                                    text = "这个歌单还是空的，长按文件勾选后可加入",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.muted,
+                                    modifier = Modifier.padding(24.dp)
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 12.dp)
+                                ) {
+                                    itemsIndexed(
+                                        items = orderedTracks,
+                                        key = { _, entity -> entity.uri }
+                                    ) { index, entity ->
+                                        val current = entity.uri == state.mediaId
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .offset {
+                                                    IntOffset(
+                                                        0,
+                                                        if (entity.uri == dragUri) dragDelta.roundToInt() else 0
+                                                    )
+                                                }
+                                                .zIndex(if (entity.uri == dragUri) 1f else 0f)
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        onPlayPlaylist(playlist.id, index)
+                                                    },
+                                                    onLongClick = {
+                                                        pendingRemoveTrack = entity
+                                                    }
+                                                )
+                                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${index + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (current) colors.accentText else colors.muted,
+                                                modifier = Modifier.width(28.dp)
+                                            )
+                                            Text(
+                                                text = entity.title,
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = if (current) colors.accentDeep else colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (current) {
+                                                PlayingBars(color = colors.accentText)
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DragHandle,
+                                                    contentDescription = "拖动调整顺序",
+                                                    tint = colors.muted,
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .padding(6.dp)
+                                                        .pointerInput(entity.uri) {
+                                                            detectDragGesturesAfterLongPress(
+                                                                onDragStart = {
+                                                                    dragUri = entity.uri
+                                                                    dragDelta = 0f
+                                                                },
+                                                                onDrag = { change, amount ->
+                                                                    change.consume()
+                                                                    dragDelta += amount.y
+                                                                    val from = orderedUris.indexOf(entity.uri)
+                                                                    if (from >= 0) {
+                                                                        val steps =
+                                                                            (dragDelta / rowHeightPx).toInt()
+                                                                        if (steps != 0) {
+                                                                            val target = (from + steps)
+                                                                                .coerceIn(0, orderedUris.size - 1)
+                                                                            if (target != from) {
+                                                                                orderedUris = orderedUris
+                                                                                    .toMutableList()
+                                                                                    .apply {
+                                                                                        removeAt(from)
+                                                                                        add(target, entity.uri)
+                                                                                    }
+                                                                                dragDelta -= steps * rowHeightPx
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                onDragEnd = {
+                                                                    dragUri = null
+                                                                    dragDelta = 0f
+                                                                    onReorderPlaylist(playlist.id, orderedUris)
+                                                                },
+                                                                onDragCancel = {
+                                                                    dragUri = null
+                                                                    dragDelta = 0f
+                                                                }
+                                                            )
+                                                        }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectionMode) {
+                SelectionActions(
+                    count = selectedUris.size,
+                    onAddToPlaylist = {
+                        if (selectedUris.isNotEmpty()) pickerUris = selectedUris.toList()
+                    },
+                    onDelete = {
+                        if (selectedUris.isNotEmpty()) showDeleteConfirm = true
+                    },
+                    modifier = Modifier.navigationBarsPadding()
+                )
+            } else if (state.hasItem) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    MiniPlayer(
+                        state = state,
+                        cover = cover,
+                        onOpen = onOpenPlayer,
+                        onToggle = onToggle,
+                        onNext = onNext
+                    )
+                    if (tab == DualTab.Folders) {
+                        BottomFilterNav(
+                            selected = mediaFilter,
+                            onSelect = { mediaFilter = it },
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 6.dp, bottom = 10.dp)
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    if (tab == DualTab.Folders) {
+                        BottomFilterNav(
+                            selected = mediaFilter,
+                            onSelect = { mediaFilter = it },
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 6.dp, bottom = 10.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.raised,
+            title = { Text("删除文件") },
+            text = {
+                Text("将从手机中永久删除选中的 ${selectedUris.size} 个文件，此操作无法撤销。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteFiles(selectedUris.toList())
+                        selectionMode = false
+                        selectedUris = emptySet()
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    pickerUris?.let { uris ->
+        PlaylistPickerSheet(
+            playlists = playlists,
+            onDismiss = { pickerUris = null },
+            onPick = { id ->
+                onAddToPlaylist(id, uris)
+                pickerUris = null
+                selectionMode = false
+                selectedUris = emptySet()
+            },
+            onCreateNew = {
+                pickerUris = null
+                createWithUris = uris
+            }
+        )
+    }
+
+    createWithUris?.let { uris ->
+        PlaylistNameDialog(
+            title = "新建歌单",
+            onDismiss = { createWithUris = null },
+            onConfirm = { name ->
+                onCreatePlaylistWithTracks(name, uris)
+                createWithUris = null
+                selectionMode = false
+                selectedUris = emptySet()
+            }
+        )
+    }
+
+    if (showCreateDialog) {
+        PlaylistNameDialog(
+            title = "新建歌单",
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { name ->
+                onCreatePlaylist(name)
+                showCreateDialog = false
+            }
+        )
+    }
+
+    pendingDeletePlaylist?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePlaylist = null },
+            containerColor = colors.raised,
+            title = { Text("删除歌单") },
+            text = { Text("删除「${playlist.name}」？歌单里的文件不会被删除。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeletePlaylist(playlist.id)
+                        pendingDeletePlaylist = null
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePlaylist = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    pendingRemoveTrack?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveTrack = null },
+            containerColor = colors.raised,
+            title = { Text("从歌单移除") },
+            text = { Text("将「${item.title}」从歌单中移除？文件本身不会被删除。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedPlaylist?.let { onRemoveFromPlaylist(it.id, item.uri) }
+                        pendingRemoveTrack = null
+                    }
+                ) {
+                    Text("移除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveTrack = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DualEntry(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+) {
+    val colors = AppTheme.colors
+    val background by animateColorAsState(
+        targetValue = if (selected) colors.accentSoft else Color.Transparent,
+        animationSpec = tween(180),
+        label = "sidebarBackground"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) colors.accentText else colors.ink,
+        animationSpec = tween(180),
+        label = "sidebarContent"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(background)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "$count",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) colors.accentText else colors.muted
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistPickerSheet(
+    playlists: List<PlaylistWithCount>,
+    onDismiss: () -> Unit,
+    onPick: (Long) -> Unit,
+    onCreateNew: () -> Unit
+) {
+    val colors = AppTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.raised,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle() }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = "加入歌单",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.accentDeep
+            )
+            Spacer(Modifier.height(10.dp))
+            if (playlists.isEmpty()) {
+                Text(
+                    text = "还没有歌单，先新建一个",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            }
+            LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                items(playlists, key = { it.id }) { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(playlist.id) }
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = playlist.name,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${playlist.trackCount} 首",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted
+                        )
+                    }
+                    HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onCreateNew)
+                    .padding(vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "新建歌单并加入",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accentText
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistNameDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val colors = AppTheme.colors
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.raised,
+        title = { Text(title, color = colors.accentDeep) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                placeholder = { Text("歌单名称") }
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name.trim()) },
+                enabled = name.isNotBlank()
+            ) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistManageSheet(
+    playlists: List<PlaylistWithCount>,
+    media: List<MediaEntity>,
+    playlistTracks: (Long) -> Flow<List<PlaylistTrackEntity>>,
+    onDismiss: () -> Unit,
+    onPlayTrack: (Long, Int) -> Unit,
+    onCreate: (String) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    val colors = AppTheme.colors
+    var showCreate by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<PlaylistWithCount?>(null) }
+    var opened by remember { mutableStateOf<PlaylistWithCount?>(null) }
+
+    val trackFlow = remember(opened?.id) {
+        opened?.let { playlistTracks(it.id) } ?: emptyFlow()
+    }
+    val tracks by trackFlow.collectAsStateWithLifecycle(emptyList())
+    val trackEntities = remember(tracks, media) {
+        val byUri = media.associateBy { it.uri }
+        tracks.mapNotNull { byUri[it.uri] }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.raised,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle() }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            if (opened == null) {
+                Text(
+                    text = "我的歌单",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.accentDeep
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { opened = null }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回歌单列表",
+                            tint = colors.ink
+                        )
+                    }
+                    Text(
+                        text = opened?.name.orEmpty(),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.accentDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (opened == null) {
+            if (playlists.isEmpty()) {
+                Text(
+                    text = "还没有歌单，新建一个把喜欢的节目收在一起",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            }
+            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                items(playlists, key = { it.id }) { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { opened = playlist }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = playlist.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${playlist.trackCount} 首 · 点击查看曲目",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted
+                            )
+                        }
+                        IconButton(onClick = { pendingDelete = playlist }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "删除歌单",
+                                tint = colors.muted
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showCreate = true }
+                    .padding(vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = colors.accentText,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "新建歌单",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.accentText
+                )
+            }
+            } else {
+                if (trackEntities.isEmpty()) {
+                    Text(
+                        text = "这个歌单还是空的，长按文件勾选后可加入",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    itemsIndexed(trackEntities, key = { _, entity -> entity.uri }) { index, entity ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    opened?.let { onPlayTrack(it.id, index) }
+                                    onDismiss()
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.muted,
+                                modifier = Modifier.width(28.dp)
+                            )
+                            Text(
+                                text = entity.title,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        PlaylistNameDialog(
+            title = "新建歌单",
+            onDismiss = { showCreate = false },
+            onConfirm = { name ->
+                onCreate(name)
+                showCreate = false
+            }
+        )
+    }
+
+    pendingDelete?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = colors.raised,
+            title = { Text("删除歌单") },
+            text = { Text("删除「${playlist.name}」？歌单里的文件不会被删除。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDelete(playlist.id)
+                        pendingDelete = null
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LibraryHeader(
+    total: Int,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onSettings: () -> Unit,
+    onAdd: () -> Unit,
+    onManage: () -> Unit
+) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "媒体库",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "$total 个文件 · 离线可用",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            HeaderAction(
+                icon = if (darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                contentDescription = if (darkTheme) "切换到亮色模式" else "切换到暗色模式",
+                onClick = onToggleTheme
+            )
+            HeaderAction(
+                icon = Icons.Filled.FolderOpen,
+                contentDescription = "管理文件夹",
+                onClick = onManage
+            )
+            HeaderAction(
+                icon = Icons.Filled.Settings,
+                contentDescription = "设置",
+                onClick = onSettings
+            )
+            HeaderAction(
+                icon = Icons.Filled.Add,
+                contentDescription = "添加文件夹",
+                onClick = onAdd,
+                emphasized = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeaderAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    emphasized: Boolean = false
+) {
+    val colors = AppTheme.colors
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(40.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (emphasized) colors.accent else colors.ink.copy(alpha = 0.7f),
+            modifier = Modifier.size(if (emphasized) 26.dp else 22.dp)
+        )
+    }
+}
+
+/** 底部悬浮胶囊导航：图标 + 小字，选中项用深色圆角图标底。 */
+@Composable
+private fun BottomFilterNav(
+    selected: MediaFilter,
+    onSelect: (MediaFilter) -> Unit,
+    modifier: Modifier = Modifier,
+    folderActive: Boolean = false,
+    playlistActive: Boolean = false,
+    onFolders: (() -> Unit)? = null,
+    onPlaylists: (() -> Unit)? = null
+) {
+    val colors = AppTheme.colors
+    Surface(
+        color = colors.raised,
+        shape = CircleShape,
+        shadowElevation = 12.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MediaFilter.entries.forEach { item ->
+                NavItem(
+                    icon = item.icon,
+                    label = item.label,
+                    active = item == selected,
+                    onClick = { onSelect(item) }
+                )
+            }
+            if (onFolders != null) {
+                NavItem(
+                    icon = Icons.Filled.FolderOpen,
+                    label = "文件夹",
+                    active = folderActive,
+                    onClick = onFolders
+                )
+            }
+            if (onPlaylists != null) {
+                NavItem(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = "歌单",
+                    active = playlistActive,
+                    onClick = onPlaylists
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val badgeColor by animateColorAsState(
+        targetValue = if (active) colors.ink else Color.Transparent,
+        animationSpec = tween(180),
+        label = "navBadge"
+    )
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(badgeColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) colors.paper else colors.muted,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) colors.ink else colors.muted,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScopeSheet(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = AppTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.raised,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.hairline) }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.accentDeep
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                itemsIndexed(options) { index, option ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(index) }
+                            .padding(vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = option,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (index == selectedIndex) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "已选择",
+                                tint = colors.accentText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.hairline, thickness = 0.6.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderHeader(name: String, count: Int) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .background(colors.tile)
+                .padding(horizontal = 7.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun MediaRow(
+    entity: MediaEntity,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onPlayNext: () -> Boolean,
+    onRemoveFromQueue: () -> Boolean
+) {
+    val colors = AppTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val swipeEnabled = !isCurrent && !selectionMode
+    val invokePlayNext by rememberUpdatedState(onPlayNext)
+    val invokeRemove by rememberUpdatedState(onRemoveFromQueue)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd ->
+                    if (invokePlayNext()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+
+                SwipeToDismissBoxValue.EndToStart ->
+                    if (invokeRemove()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+
+                else -> Unit
+            }
+            false
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = swipeEnabled,
+        enableDismissFromEndToStart = swipeEnabled,
+        gesturesEnabled = swipeEnabled,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        backgroundContent = {
+            val adding = dismissState.dismissDirection != SwipeToDismissBoxValue.EndToStart
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (adding) colors.accent else MaterialTheme.colorScheme.error),
+                contentAlignment = if (adding) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (adding) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "下一首",
+                            color = colors.onAccent,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "移除",
+                            color = MaterialTheme.colorScheme.onError,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.raised)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(24.dp)
+                .clip(CircleShape)
+                .background(if (isCurrent) colors.accentText else Color.Transparent)
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    when {
+                        isCurrent -> colors.accent
+                        entity.isVideo -> colors.tile
+                        else -> colors.accentSoft
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (entity.isVideo) Icons.Filled.Movie else Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = when {
+                    isCurrent -> colors.onAccent
+                    entity.isVideo -> colors.gold
+                    else -> colors.accentText
+                },
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = entity.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCurrent) colors.accentText else colors.ink,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = buildString {
+                    append(if (entity.isVideo) "视频" else "音频")
+                    if (entity.durationMs > 0) {
+                        append(" · ")
+                        append(formatDuration(entity.durationMs))
+                    }
+                    if (entity.sizeBytes > 0) {
+                        append(" · ")
+                        append(formatSize(entity.sizeBytes))
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                maxLines = 1
+            )
+        }
+        if (selectionMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onToggleSelect() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = colors.accent,
+                    checkmarkColor = colors.onAccent,
+                    uncheckedColor = colors.muted
+                )
+            )
+        } else if (isCurrent) {
+            if (isPlaying) {
+                PlayingBars(color = colors.accentText)
+            } else {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = "已暂停",
+                    tint = colors.accentText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun PlayingBars(color: Color) {
+    val transition = rememberInfiniteTransition(label = "playing")
+    val durations = listOf(420, 300, 520)
+    Row(
+        modifier = Modifier.height(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        durations.forEachIndexed { index, duration ->
+            val height by transition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = duration + index * 60, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "bar$index"
+            )
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight(height)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(color)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibrary(onAdd: () -> Unit, hasFolders: Boolean) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(84.dp)
+                .clip(CircleShape)
+                .background(colors.accentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.FolderOpen,
+                contentDescription = null,
+                tint = colors.accentText,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = if (hasFolders) "这个分类下还没有内容" else "还没有添加媒体",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.ink
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "选择手机里的文件夹，只读取 MP3、WAV 和 MP4\n文件不会离开这台设备",
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+            lineHeight = 20.sp
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = onAdd,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accent,
+                contentColor = colors.onAccent
+            )
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("选择文件夹")
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayer(
+    state: PlayerUiState,
+    cover: android.graphics.Bitmap?,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    val progress = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Surface(
+        color = colors.raised,
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (cover != null) {
+                    Image(
+                        bitmap = cover.asImageBitmap(),
+                        contentDescription = "专辑封面",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    VinylArtwork(Modifier.fillMaxSize())
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = state.title.ifBlank { "未在播放" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = buildString {
+                        append(state.subtitle)
+                        if (state.hasVideo) {
+                            append(if (state.videoMode) " · 视频" else " · 音频模式")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(7.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(CircleShape),
+                    color = colors.accentText,
+                    trackColor = colors.tile
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            IconButton(
+                onClick = onToggle,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+            ) {
+                AnimatedContent(
+                    targetState = state.isPlaying,
+                    transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(100)) },
+                    label = "miniPlayState"
+                ) { playing ->
+                    Icon(
+                        imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = "播放/暂停",
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onNext) {
+                Icon(
+                    Icons.Filled.SkipNext,
+                    contentDescription = "下一首",
+                    tint = colors.accentText,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FolderSheet(
+    folders: List<FolderEntity>,
+    onDismiss: () -> Unit,
+    onAddFolder: () -> Unit,
+    onRemove: (FolderEntity) -> Unit
+) {
+    val colors = AppTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.raised,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.hairline) }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        ) {
+            Text(
+                text = "已授权文件夹",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.ink,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+            )
+            Text(
+                text = "只读取你选择的文件夹，随时可以移除",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+
+            if (folders.isEmpty()) {
+                Text(
+                    text = "还没有文件夹",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+            }
+
+            folders.forEach { folder ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.accentText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = folder.name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = { onRemove(folder) }) {
+                        Text("移除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onAddFolder,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent
+                )
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("添加文件夹")
+            }
+        }
+    }
+}
