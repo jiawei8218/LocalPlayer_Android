@@ -384,10 +384,10 @@ fun NowPlayingScreen(
                 onClick = onToggle,
                 modifier = Modifier
                     .shadow(
-                        elevation = 8.dp,
+                        elevation = 6.dp,
                         shape = CircleShape,
-                        ambientColor = colors.accent.copy(alpha = 0.16f),
-                        spotColor = colors.accent.copy(alpha = 0.22f)
+                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        spotColor = Color.Black.copy(alpha = 0.16f)
                     )
                     .size(72.dp),
                 shape = CircleShape,
@@ -461,7 +461,18 @@ fun NowPlayingScreen(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(if (sleep.mode == SleepMode.Off) colors.tile else colors.accentSoft)
+                    .background(
+                        if (sleep.mode == SleepMode.Off) {
+                            colors.raised.copy(alpha = 0.55f)
+                        } else {
+                            colors.accentSoft.copy(alpha = 0.8f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        colors.hairline.copy(alpha = 0.6f),
+                        RoundedCornerShape(percent = 50)
+                    )
                     .clickable { showSleep = true }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -488,7 +499,12 @@ fun NowPlayingScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(colors.tile)
+                    .background(colors.raised.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        colors.hairline.copy(alpha = 0.6f),
+                        RoundedCornerShape(percent = 50)
+                    )
                     .clickable(onClick = onCycleSpeed)
                     .padding(horizontal = 15.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
@@ -600,7 +616,12 @@ private fun ModeSegmentedControl(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(colors.tile)
+            .background(colors.raised.copy(alpha = 0.5f))
+            .border(
+                1.dp,
+                colors.hairline.copy(alpha = 0.6f),
+                RoundedCornerShape(12.dp)
+            )
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -813,26 +834,33 @@ private fun ArtworkPanel(
     Box(
         modifier = modifier
             .shadow(
-                elevation = 12.dp,
+                elevation = 8.dp,
                 shape = shape,
-                ambientColor = colors.coverEnd.copy(alpha = 0.10f),
-                spotColor = colors.coverEnd.copy(alpha = 0.16f)
+                ambientColor = Color.Black.copy(alpha = 0.10f),
+                spotColor = Color.Black.copy(alpha = 0.14f)
             )
-            .clip(shape),
+            .clip(shape)
+            .border(1.dp, colors.hairline.copy(alpha = 0.5f), shape),
         contentAlignment = Alignment.Center
     ) {
-        if (cover != null) {
-            Image(
-                bitmap = cover.asImageBitmap(),
-                contentDescription = "专辑封面",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.linearGradient(listOf(colors.coverStart, colors.coverEnd)))
-            )
-        } else {
-            // 没有封面时使用黑胶唱片默认图。
-            VinylArtwork(Modifier.fillMaxSize())
+        Crossfade(
+            targetState = cover,
+            animationSpec = tween(durationMillis = 260),
+            label = "封面切换"
+        ) { bitmap ->
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "专辑封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(colors.coverStart, colors.coverEnd)))
+                )
+            } else {
+                // 没有封面时使用黑胶唱片默认图。
+                VinylArtwork(Modifier.fillMaxSize())
+            }
         }
 
         Column(

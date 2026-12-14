@@ -16,7 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * 2.0 视觉规范：iOS 式克制扁平、系统蓝、清晰分组与足够留白。
+ * 2.8 视觉规范：shadcn 式中性底色、发丝边框与轻透明表面。
  * 所有界面颜色都从这里取，切换主题时整页一起变化。
  */
 @Immutable
@@ -39,39 +39,39 @@ data class AppPalette(
 )
 
 private val LightPalette = AppPalette(
-    paper = Color(0xFFF5F5F7),
+    paper = Color(0xFFFAFAFA),
     raised = Color(0xFFFFFFFF),
-    tile = Color(0xFFE9E9EE),
+    tile = Color(0xFFF4F4F5),
     control = Color(0xFFFFFFFF),
-    ink = Color(0xFF1D1D1F),
-    muted = Color(0xFF86868B),
-    accent = Color(0xFF007AFF),
+    ink = Color(0xFF18181B),
+    muted = Color(0xFF71717A),
+    accent = Color(0xFF2563EB),
     onAccent = Color(0xFFFFFFFF),
-    accentText = Color(0xFF007AFF),
-    accentDeep = Color(0xFF1D1D1F),
-    accentSoft = Color(0xFFE8F1FF),
-    hairline = Color(0xFFDCDCE1),
-    gold = Color(0xFF5E5CE6),
-    coverStart = Color(0xFF0A84FF),
-    coverEnd = Color(0xFF5E5CE6)
+    accentText = Color(0xFF2563EB),
+    accentDeep = Color(0xFF18181B),
+    accentSoft = Color(0xFFEFF6FF),
+    hairline = Color(0xFFE4E4E7),
+    gold = Color(0xFF6366F1),
+    coverStart = Color(0xFF2563EB),
+    coverEnd = Color(0xFF4F46E5)
 )
 
 private val DarkPalette = AppPalette(
-    paper = Color(0xFF000000),
-    raised = Color(0xFF1C1C1E),
-    tile = Color(0xFF2C2C2E),
-    control = Color(0xFF3A3A3C),
-    ink = Color(0xFFF5F5F7),
-    muted = Color(0xFF98989F),
-    accent = Color(0xFF0A84FF),
+    paper = Color(0xFF09090B),
+    raised = Color(0xFF18181B),
+    tile = Color(0xFF27272A),
+    control = Color(0xFF3F3F46),
+    ink = Color(0xFFFAFAFA),
+    muted = Color(0xFFA1A1AA),
+    accent = Color(0xFF3B82F6),
     onAccent = Color(0xFFFFFFFF),
-    accentText = Color(0xFF64A9FF),
-    accentDeep = Color(0xFFF5F5F7),
-    accentSoft = Color(0xFF17253A),
-    hairline = Color(0xFF38383A),
-    gold = Color(0xFF8B8AF9),
-    coverStart = Color(0xFF0A84FF),
-    coverEnd = Color(0xFF5E5CE6)
+    accentText = Color(0xFF60A5FA),
+    accentDeep = Color(0xFFFAFAFA),
+    accentSoft = Color(0xFF172554),
+    hairline = Color(0xFF2E2E33),
+    gold = Color(0xFF818CF8),
+    coverStart = Color(0xFF3B82F6),
+    coverEnd = Color(0xFF6366F1)
 )
 
 private val LocalAppPalette = staticCompositionLocalOf { LightPalette }
@@ -90,8 +90,8 @@ private val LightColors = lightColorScheme(
     onPrimaryContainer = LightPalette.accentDeep,
     secondary = LightPalette.gold,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE8E8ED),
-    onSecondaryContainer = Color(0xFF1D1D1F),
+    secondaryContainer = Color(0xFFF4F4F5),
+    onSecondaryContainer = Color(0xFF18181B),
     background = LightPalette.paper,
     onBackground = LightPalette.ink,
     surface = LightPalette.raised,
@@ -99,7 +99,7 @@ private val LightColors = lightColorScheme(
     surfaceVariant = LightPalette.tile,
     onSurfaceVariant = LightPalette.muted,
     outline = LightPalette.hairline,
-    outlineVariant = Color(0xFFECECF0),
+    outlineVariant = Color(0xFFF0F0F2),
     error = Color(0xFFFF3B30),
     onError = Color.White
 )
@@ -111,8 +111,8 @@ private val DarkColors = darkColorScheme(
     onPrimaryContainer = DarkPalette.accentDeep,
     secondary = DarkPalette.gold,
     onSecondary = Color(0xFF201607),
-    secondaryContainer = Color(0xFF2C2C2E),
-    onSecondaryContainer = Color(0xFFF5F5F7),
+    secondaryContainer = Color(0xFF27272A),
+    onSecondaryContainer = Color(0xFFFAFAFA),
     background = DarkPalette.paper,
     onBackground = DarkPalette.ink,
     surface = DarkPalette.raised,
@@ -120,7 +120,7 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = DarkPalette.tile,
     onSurfaceVariant = DarkPalette.muted,
     outline = DarkPalette.hairline,
-    outlineVariant = Color(0xFF22262D),
+    outlineVariant = Color(0xFF232327),
     error = Color(0xFFFF453A),
     onError = Color.White
 )

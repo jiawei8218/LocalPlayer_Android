@@ -22,12 +22,15 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,6 +72,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -100,13 +104,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -115,6 +127,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
@@ -136,6 +149,137 @@ private enum class MediaFilter(val label: String, val icon: ImageVector) {
     Video("视频", Icons.Filled.Movie)
 }
 
+/** 首页两个平行的栏目：媒体库 / 专注（白噪音）。 */
+enum class HomeMode(val label: String, val icon: ImageVector) {
+    Media("媒体库", Icons.AutoMirrored.Filled.QueueMusic),
+    Focus("专注", Icons.Filled.Spa)
+}
+
+/** 顶部固定毛玻璃背景：配合下方模糊底图使用较低的透明度。 */
+@Composable
+internal fun glassHeaderBackground(darkTheme: Boolean): Brush {
+    val colors = AppTheme.colors
+    val top = if (darkTheme) 0.90f else 0.96f
+    val bottom = if (darkTheme) 0.72f else 0.90f
+    return Brush.verticalGradient(
+        listOf(colors.paper.copy(alpha = top), colors.paper.copy(alpha = bottom))
+    )
+}
+
+/** 把下方内容录进图层，用于在顶栏区域重放一份模糊副本。 */
+internal fun Modifier.captureGlass(layer: GraphicsLayer): Modifier =
+    drawWithContent {
+        layer.record(
+            this,
+            layoutDirection,
+            IntSize(size.width.roundToInt(), size.height.roundToInt())
+        ) {
+            this@drawWithContent.drawContent()
+        }
+        drawContent()
+    }
+
+/**
+ * 顶栏区域的毛玻璃：把列表内容两次降采样再放大，得到柔和的模糊底图。
+ * 不依赖 RenderEffect，因此在所有系统版本上表现一致。
+ */
+@Composable
+internal fun GlassBlurLayer(
+    layer: GraphicsLayer,
+    heightPx: Int,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val down1 = rememberGraphicsLayer()
+    val down2 = rememberGraphicsLayer()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(with(density) { heightPx.toDp() })
+            .drawBehind {
+                val width = size.width
+                val height = size.height
+                if (width < 8f || height < 8f) return@drawBehind
+                val step = 8
+                val smallWidth = (width / (step * step)).roundToInt().coerceAtLeast(1)
+                val smallHeight = (height / (step * step)).roundToInt().coerceAtLeast(1)
+                down1.record(
+                    this,
+                    layoutDirection,
+                    IntSize(
+                        (width / step).roundToInt().coerceAtLeast(1),
+                        (height / step).roundToInt().coerceAtLeast(1)
+                    )
+                ) {
+                    scale(1f / step, 1f / step, pivot = Offset.Zero) {
+                        drawLayer(layer)
+                    }
+                }
+                down2.record(
+                    this,
+                    layoutDirection,
+                    IntSize(smallWidth, smallHeight)
+                ) {
+                    scale(1f / step, 1f / step, pivot = Offset.Zero) {
+                        drawLayer(down1)
+                    }
+                }
+                scale(step * step.toFloat(), step * step.toFloat(), pivot = Offset.Zero) {
+                    drawLayer(down2)
+                }
+            }
+    )
+}
+
+/** 媒体库 / 专注 的切换胶囊。 */
+@Composable
+internal fun HomeModeSwitch(
+    mode: HomeMode,
+    onModeChange: (HomeMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.tile.copy(alpha = 0.7f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HomeMode.entries.forEach { entry ->
+            val active = entry == mode
+            val background by animateColorAsState(
+                targetValue = if (active) colors.raised else Color.Transparent,
+                animationSpec = tween(160),
+                label = "homeModeBg"
+            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(background)
+                    .clickable { onModeChange(entry) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = entry.icon,
+                    contentDescription = null,
+                    tint = if (active) colors.accentText else colors.muted,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = entry.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (active) colors.ink else colors.muted,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun AppRoot(
     vm: PlayerViewModel,
@@ -152,6 +296,9 @@ fun AppRoot(
     val sleep by vm.sleep.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
+    val focus by vm.focus.collectAsStateWithLifecycle()
+
+    var homeMode by rememberSaveable { mutableStateOf(HomeMode.Media) }
 
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var showFolders by remember { mutableStateOf(false) }
@@ -225,8 +372,23 @@ fun AppRoot(
                 onClearSleep = vm::clearSleepTimer
             )
         } else {
-            if (isWide) {
+            if (homeMode == HomeMode.Focus) {
+                FocusScreen(
+                    mode = homeMode,
+                    onModeChange = { homeMode = it },
+                    state = state,
+                    focus = focus,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onSelectSound = vm::playNoise,
+                    onToggle = vm::toggleFocusPlayback,
+                    onSetVolume = vm::setFocusVolume,
+                    onSetDuration = vm::setFocusDuration
+                )
+            } else if (isWide) {
                 DualPaneScreen(
+                    mode = homeMode,
+                    onModeChange = { homeMode = it },
                     folders = folders,
                     media = media,
                     state = state,
@@ -278,6 +440,8 @@ fun AppRoot(
                 )
             } else {
             LibraryScreen(
+                mode = homeMode,
+                onModeChange = { homeMode = it },
                 folders = folders,
                 media = media,
                 state = state,
@@ -398,6 +562,8 @@ fun AppRoot(
 
 @Composable
 private fun LibraryScreen(
+    mode: HomeMode,
+    onModeChange: (HomeMode) -> Unit,
     folders: List<FolderEntity>,
     media: List<MediaEntity>,
     state: PlayerUiState,
@@ -436,6 +602,11 @@ private fun LibraryScreen(
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showFolderScope by remember { mutableStateOf(false) }
     var showPlaylistScope by remember { mutableStateOf(false) }
+    var headerHeightPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    val headerTopPadding = with(density) { headerHeightPx.toDp() }
+    val headerInteraction = remember { MutableInteractionSource() }
+    val glassLayer = rememberGraphicsLayer()
 
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
     LaunchedEffect(playlists, selectedPlaylistId) {
@@ -465,102 +636,21 @@ private fun LibraryScreen(
     }
 
     Column(Modifier.fillMaxSize().background(colors.paper)) {
-        if (selectionMode) {
-            SelectionHeader(
-                count = selectedUris.size,
-                onExit = {
-                    selectionMode = false
-                    selectedUris = emptySet()
-                }
-            )
-        } else {
-            LibraryHeader(
-                total = media.size,
-                darkTheme = darkTheme,
-                onToggleTheme = onToggleTheme,
-                onSettings = onOpenSettings,
-                onAdd = onAddFolder,
-                onManage = onManageFolders
-            )
-
-            val scopeLabel = when {
-                selectedPlaylist != null -> "歌单 · ${selectedPlaylist.name}"
-                selectedFolder != null -> "文件夹 · $selectedFolder"
-                else -> null
-            }
-            if (scopeLabel != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.accentSoft)
-                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (selectedPlaylist != null) {
-                                Icons.AutoMirrored.Filled.QueueMusic
-                            } else {
-                                Icons.Filled.FolderOpen
-                            },
-                            contentDescription = null,
-                            tint = colors.accentText,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = scopeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accentText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "清除范围",
-                            tint = colors.accentText,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable {
-                                    selectedFolder = null
-                                    selectedPlaylistId = null
-                                }
-                        )
-                    }
-                }
-            }
-
-            if (scanning) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .height(2.dp)
-                        .clip(CircleShape),
-                    color = colors.accentText,
-                    trackColor = colors.accentSoft
-                )
-                Text(
-                    text = "正在扫描文件夹…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.muted,
-                    modifier = Modifier.padding(start = 20.dp, top = 8.dp)
-                )
-            }
-        }
-
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .captureGlass(glassLayer)
+        ) {
         if (selectedPlaylist != null) {
             val playlist = selectedPlaylist
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = headerTopPadding + 4.dp, bottom = 12.dp)
             ) {
                 if (visiblePlaylistTracks.isEmpty()) {
                     item(key = "playlist-empty") {
@@ -623,7 +713,7 @@ private fun LibraryScreen(
         } else {
             AnimatedContent(
                 targetState = filter to selectedFolder,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     val direction = if (targetState.first.ordinal >= initialState.first.ordinal) 1 else -1
                     (fadeIn(tween(180)) + slideInHorizontally(tween(220)) {
@@ -651,7 +741,10 @@ private fun LibraryScreen(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
+                            contentPadding = PaddingValues(
+                                top = headerTopPadding + 2.dp,
+                                bottom = 12.dp
+                            )
                         ) {
                             currentGroups.forEach { (folder, items) ->
                                 item(key = "header-$folder") {
@@ -699,6 +792,133 @@ private fun LibraryScreen(
                 }
             }
         }
+        }
+
+            // 真实毛玻璃：重放模糊后的列表内容，裁切在顶栏高度内。
+            if (headerHeightPx > 0) {
+                GlassBlurLayer(
+                    layer = glassLayer,
+                    heightPx = headerHeightPx,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
+            }
+
+            // 顶部固定毛玻璃层：列表从其下方穿过，滚动时透出内容。
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .onSizeChanged { headerHeightPx = it.height }
+                    .clickable(
+                        interactionSource = headerInteraction,
+                        indication = null,
+                        onClick = {}
+                    )
+                    .background(glassHeaderBackground(darkTheme))
+                    .drawBehind {
+                        val y = size.height - 0.5.dp.toPx()
+                        drawLine(
+                            color = colors.hairline.copy(alpha = if (darkTheme) 0.85f else 0.55f),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 0.5.dp.toPx()
+                        )
+                    }
+            ) {
+                if (selectionMode) {
+                    SelectionHeader(
+                        count = selectedUris.size,
+                        onExit = {
+                            selectionMode = false
+                            selectedUris = emptySet()
+                        }
+                    )
+                } else {
+                    LibraryHeader(
+                        total = media.size,
+                        mode = mode,
+                        onModeChange = onModeChange,
+                        darkTheme = darkTheme,
+                        onToggleTheme = onToggleTheme,
+                        onSettings = onOpenSettings,
+                        onAdd = onAddFolder,
+                        onManage = onManageFolders
+                    )
+
+                    val scopeLabel = when {
+                        selectedPlaylist != null -> "歌单 · ${selectedPlaylist.name}"
+                        selectedFolder != null -> "文件夹 · $selectedFolder"
+                        else -> null
+                    }
+                    if (scopeLabel != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.accentSoft.copy(alpha = 0.9f))
+                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (selectedPlaylist != null) {
+                                        Icons.AutoMirrored.Filled.QueueMusic
+                                    } else {
+                                        Icons.Filled.FolderOpen
+                                    },
+                                    contentDescription = null,
+                                    tint = colors.accentText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = scopeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accentText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "清除范围",
+                                    tint = colors.accentText,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable {
+                                            selectedFolder = null
+                                            selectedPlaylistId = null
+                                        }
+                                )
+                            }
+                        }
+                    }
+
+                    if (scanning) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .height(2.dp)
+                                .clip(CircleShape),
+                            color = colors.accentText,
+                            trackColor = colors.accentSoft
+                        )
+                        Text(
+                            text = "正在扫描文件夹…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted,
+                            modifier = Modifier.padding(start = 20.dp, top = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
 
         if (selectionMode) {
             SelectionActions(
@@ -717,7 +937,11 @@ private fun LibraryScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding()
             ) {
-                if (state.hasItem) {
+                AnimatedVisibility(
+                    visible = state.hasItem,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 4 },
+                    exit = fadeOut(tween(140))
+                ) {
                     MiniPlayer(
                         state = state,
                         cover = cover,
@@ -877,9 +1101,10 @@ private fun SelectionActions(
 ) {
     val colors = AppTheme.colors
     Surface(
-        color = colors.raised,
+        color = colors.raised.copy(alpha = 0.86f),
         shape = RoundedCornerShape(22.dp),
-        shadowElevation = 6.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -940,6 +1165,8 @@ private enum class DualTab(val label: String) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DualPaneScreen(
+    mode: HomeMode,
+    onModeChange: (HomeMode) -> Unit,
     folders: List<FolderEntity>,
     media: List<MediaEntity>,
     state: PlayerUiState,
@@ -1074,6 +1301,12 @@ private fun DualPaneScreen(
                             }
                         }
                     }
+
+                    HomeModeSwitch(
+                        mode = mode,
+                        onModeChange = onModeChange,
+                        modifier = Modifier.padding(start = 16.dp, bottom = 10.dp)
+                    )
 
                     if (scanning) {
                         Text(
@@ -1450,13 +1683,19 @@ private fun DualPaneScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                 ) {
-                    MiniPlayer(
-                        state = state,
-                        cover = cover,
-                        onOpen = onOpenPlayer,
-                        onToggle = onToggle,
-                        onNext = onNext
-                    )
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        MiniPlayer(
+                            state = state,
+                            cover = cover,
+                            onOpen = onOpenPlayer,
+                            onToggle = onToggle,
+                            onNext = onNext
+                        )
+                    }
                     if (tab == DualTab.Folders) {
                         BottomFilterNav(
                             selected = mediaFilter,
@@ -1982,6 +2221,8 @@ private fun PlaylistManageSheet(
 @Composable
 private fun LibraryHeader(
     total: Int,
+    mode: HomeMode,
+    onModeChange: (HomeMode) -> Unit,
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onSettings: () -> Unit,
@@ -1989,6 +2230,7 @@ private fun LibraryHeader(
     onManage: () -> Unit
 ) {
     val colors = AppTheme.colors
+    Column {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2033,6 +2275,12 @@ private fun LibraryHeader(
             )
         }
     }
+    HomeModeSwitch(
+        mode = mode,
+        onModeChange = onModeChange,
+        modifier = Modifier.padding(start = 20.dp, bottom = 12.dp)
+    )
+    }
 }
 
 @Composable
@@ -2069,9 +2317,10 @@ private fun BottomFilterNav(
 ) {
     val colors = AppTheme.colors
     Surface(
-        color = colors.raised,
+        color = colors.raised.copy(alpha = 0.86f),
         shape = CircleShape,
-        shadowElevation = 12.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.75f)),
         modifier = modifier
     ) {
         Row(
@@ -2115,7 +2364,7 @@ private fun NavItem(
 ) {
     val colors = AppTheme.colors
     val badgeColor by animateColorAsState(
-        targetValue = if (active) colors.ink else Color.Transparent,
+        targetValue = if (active) colors.accentSoft else Color.Transparent,
         animationSpec = tween(180),
         label = "navBadge"
     )
@@ -2136,7 +2385,7 @@ private fun NavItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) colors.paper else colors.muted,
+                tint = if (active) colors.accentText else colors.muted,
                 modifier = Modifier.size(17.dp)
             )
         }
@@ -2144,7 +2393,7 @@ private fun NavItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (active) colors.ink else colors.muted,
+            color = if (active) colors.accentText else colors.muted,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
         )
     }
@@ -2333,11 +2582,21 @@ private fun MediaRow(
             }
         }
     ) {
+    val rowShape = RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.raised)
+            .clip(rowShape)
+            .background(if (isCurrent) colors.accentSoft else colors.raised)
+            .border(
+                width = 1.dp,
+                color = if (isCurrent) {
+                    colors.accent.copy(alpha = 0.28f)
+                } else {
+                    colors.hairline.copy(alpha = 0.6f)
+                },
+                shape = rowShape
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2356,7 +2615,7 @@ private fun MediaRow(
                 .clip(RoundedCornerShape(11.dp))
                 .background(
                     when {
-                        isCurrent -> colors.accent
+                        isCurrent -> colors.accent.copy(alpha = 0.16f)
                         entity.isVideo -> colors.tile
                         else -> colors.accentSoft
                     }
@@ -2367,7 +2626,7 @@ private fun MediaRow(
                 imageVector = if (entity.isVideo) Icons.Filled.Movie else Icons.Filled.MusicNote,
                 contentDescription = null,
                 tint = when {
-                    isCurrent -> colors.onAccent
+                    isCurrent -> colors.accentText
                     entity.isVideo -> colors.gold
                     else -> colors.accentText
                 },
@@ -2384,6 +2643,7 @@ private fun MediaRow(
                 fontSize = 15.sp,
                 lineHeight = 19.sp,
                 maxLines = 2,
+                minLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
@@ -2530,9 +2790,10 @@ private fun MiniPlayer(
         0f
     }
     Surface(
-        color = colors.raised,
+        color = colors.raised.copy(alpha = 0.86f),
         shape = RoundedCornerShape(22.dp),
-        shadowElevation = 6.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, colors.hairline.copy(alpha = 0.7f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)

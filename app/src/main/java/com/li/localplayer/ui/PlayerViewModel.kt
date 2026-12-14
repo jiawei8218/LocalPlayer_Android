@@ -22,6 +22,8 @@ import com.li.localplayer.data.MediaEntity
 import com.li.localplayer.data.MediaRepository
 import com.li.localplayer.data.PlaylistTrackEntity
 import com.li.localplayer.data.PlaylistWithCount
+import com.li.localplayer.data.WhiteNoiseRepository
+import com.li.localplayer.data.WhiteNoiseSound
 import com.li.localplayer.playback.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 data class QueueItem(
     val index: Int,
@@ -80,6 +83,16 @@ data class BackgroundUiState(
     val transparency: Int = 88,
     val custom: Bitmap? = null,
     val customPath: String? = null
+)
+
+/** 专注模式状态：当前声音、生成中标记、倒计时与音量。 */
+data class FocusUiState(
+    val soundKey: String = WhiteNoiseSound.RAIN.key,
+    val preparing: Boolean = false,
+    val remainingMs: Long = 0L,
+    val durationMin: Int = 30,
+    val volume: Float = 0.7f,
+    val running: Boolean = false
 )
 
 data class PlayerUiState(
@@ -143,11 +156,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val _sleep = MutableStateFlow(SleepUiState())
     val sleep: StateFlow<SleepUiState> = _sleep
 
+    private val noiseRepository = WhiteNoiseRepository(app)
+    private val _focus = MutableStateFlow(loadFocusState())
+    val focus: StateFlow<FocusUiState> = _focus
+
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var ticker: Job? = null
     private var sleepJob: Job? = null
     private var sleepEndAt = 0L
+    private var focusJob: Job? = null
+    private var focusEndAt = 0L
 
     /** 用户是否希望看到视频画面；默认纯音频。 */
     private var videoModePreferred = false
@@ -447,6 +466,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun play(item: MediaEntity) {
         val c = controller ?: return
+        leaveFocusPlayback()
+        c.volume = 1f
+        applyLoopMode(c)
         c.setMediaItems(listOf(item.toMediaItem()), 0, 0L)
         c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
@@ -495,6 +517,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val items = repository.playlistMedia(playlistId)
             if (items.isEmpty()) return@launch
             val c = controller ?: return@launch
+            leaveFocusPlayback()
+            c.volume = 1f
+            applyLoopMode(c)
             val index = startIndex.coerceIn(0, items.size - 1)
             c.setMediaItems(items.map { it.toMediaItem() }, index, 0L)
             c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
@@ -558,6 +583,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return 0
         if (items.isEmpty()) return 0
         if (c.mediaItemCount == 0) {
+            leaveFocusPlayback()
+            c.volume = 1f
+            applyLoopMode(c)
             c.setMediaItems(items.map { it.toMediaItem() }, 0, 0L)
             c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
@@ -704,6 +732,115 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ===== 专注模式：白噪音与专注计时 =====
+
+    private fun loadFocusState(): FocusUiState {
+        val key = WhiteNoiseSound.fromKey(loopPrefs.getString("focus_sound", null))?.key
+            ?: WhiteNoiseSound.RAIN.key
+        val volume = loopPrefs.getInt("focus_volume", 70) / 100f
+        val duration = loopPrefs.getInt("focus_duration", 30)
+        return FocusUiState(
+            soundKey = key,
+            durationMin = duration.coerceIn(0, 240),
+            volume = volume.coerceIn(0f, 1f)
+        )
+    }
+
+    private fun noiseMediaId(key: String) = "noise:$key"
+
+    private fun currentNoiseKey(): String? {
+        val id = controller?.currentMediaItem?.mediaId ?: return null
+        return if (id.startsWith("noise:")) id.removePrefix("noise:") else null
+    }
+
+    /** 播放某一种白噪音：会替换掉正在播放的音乐（同一时间只播一个声音）。 */
+    fun playNoise(sound: WhiteNoiseSound) {
+        _focus.update { it.copy(soundKey = sound.key, preparing = true) }
+        loopPrefs.edit().putString("focus_sound", sound.key).apply()
+        viewModelScope.launch {
+            val file = noiseRepository.loopFile(sound)
+            val c = controller
+            if (file == null || c == null) {
+                _focus.update { it.copy(preparing = false) }
+                return@launch
+            }
+            c.volume = _focus.value.volume
+            c.repeatMode = Player.REPEAT_MODE_ONE
+            c.shuffleModeEnabled = false
+            c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
+            c.setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(noiseMediaId(sound.key))
+                    .setUri(Uri.fromFile(file))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(sound.label)
+                            .setArtist("专注白噪音")
+                            .setIsBrowsable(false)
+                            .setIsPlayable(true)
+                            .build()
+                    )
+                    .build()
+            )
+            c.prepare()
+            c.play()
+            _focus.update { it.copy(preparing = false) }
+        }
+    }
+
+    /** 专注页的大按钮：在播放/暂停与重新开始上一次声音之间切换。 */
+    fun toggleFocusPlayback() {
+        val c = controller ?: return
+        val sound = WhiteNoiseSound.fromKey(_focus.value.soundKey) ?: WhiteNoiseSound.RAIN
+        if (currentNoiseKey() == sound.key) {
+            if (c.isPlaying) c.pause() else c.play()
+        } else {
+            playNoise(sound)
+        }
+    }
+
+    fun setFocusVolume(value: Float) {
+        val volume = value.coerceIn(0f, 1f)
+        _focus.update { it.copy(volume = volume) }
+        loopPrefs.edit().putInt("focus_volume", (volume * 100).roundToInt()).apply()
+        if (currentNoiseKey() != null) controller?.volume = volume
+    }
+
+    /** 设置专注时长（分钟），0 表示不限时；到点后自动暂停白噪音。 */
+    fun setFocusDuration(minutes: Int) {
+        focusJob?.cancel()
+        val clamped = minutes.coerceIn(0, 240)
+        loopPrefs.edit().putInt("focus_duration", clamped).apply()
+        if (clamped <= 0) {
+            _focus.update { it.copy(durationMin = 0, remainingMs = 0L, running = false) }
+            return
+        }
+        focusEndAt = SystemClock.elapsedRealtime() + clamped * 60_000L
+        _focus.update {
+            it.copy(durationMin = clamped, remainingMs = clamped * 60_000L, running = true)
+        }
+        focusJob = viewModelScope.launch {
+            while (isActive) {
+                val remaining = focusEndAt - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) {
+                    if (currentNoiseKey() != null) controller?.pause()
+                    _focus.update { it.copy(remainingMs = 0L, running = false) }
+                    break
+                }
+                _focus.update { it.copy(remainingMs = remaining) }
+                delay(500L)
+            }
+        }
+    }
+
+    /** 开始播放音乐时退出专注计时，避免定时器误暂停音乐。 */
+    private fun leaveFocusPlayback() {
+        focusJob?.cancel()
+        _focus.update { it.copy(remainingMs = 0L, running = false) }
+    }
+
     fun addFolder(uri: Uri) {
         viewModelScope.launch {
             _scanning.value = true
@@ -719,6 +856,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         ticker?.cancel()
         sleepJob?.cancel()
+        focusJob?.cancel()
         controller?.removeListener(playerListener)
         controller?.release()
         controller = null

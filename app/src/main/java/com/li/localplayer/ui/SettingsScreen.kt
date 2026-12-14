@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,7 +110,12 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(colors.raised)
+                    .background(colors.raised.copy(alpha = 0.72f))
+                    .border(
+                        1.dp,
+                        colors.hairline.copy(alpha = 0.7f),
+                        RoundedCornerShape(18.dp)
+                    )
             ) {
                 PlayerBackground.entries.forEachIndexed { index, mode ->
                     if (index > 0) {
