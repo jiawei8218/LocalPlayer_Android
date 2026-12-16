@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Spa
@@ -149,10 +150,11 @@ private enum class MediaFilter(val label: String, val icon: ImageVector) {
     Video("视频", Icons.Filled.Movie)
 }
 
-/** 首页两个平行的栏目：媒体库 / 专注（白噪音）。 */
+/** 首页三个平行的栏目：本地媒体 / 专注模式 / 冥想模式。 */
 enum class HomeMode(val label: String, val icon: ImageVector) {
-    Media("媒体库", Icons.AutoMirrored.Filled.QueueMusic),
-    Focus("专注", Icons.Filled.Spa)
+    Media("本地媒体", Icons.AutoMirrored.Filled.QueueMusic),
+    Focus("专注模式", Icons.Filled.Spa),
+    Meditation("冥想模式", Icons.Filled.SelfImprovement)
 }
 
 /** 顶部固定毛玻璃背景：配合下方模糊底图使用较低的透明度。 */
@@ -297,6 +299,7 @@ fun AppRoot(
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val focus by vm.focus.collectAsStateWithLifecycle()
+    val meditation by vm.meditation.collectAsStateWithLifecycle()
 
     var homeMode by rememberSaveable { mutableStateOf(HomeMode.Media) }
 
@@ -381,9 +384,29 @@ fun AppRoot(
                     darkTheme = darkTheme,
                     onToggleTheme = onToggleTheme,
                     onSelectSound = vm::playNoise,
+                    onSelectCustom = vm::playCustomSound,
+                    onImportSound = vm::addCustomSound,
+                    onRemoveCustom = vm::removeCustomSound,
                     onToggle = vm::toggleFocusPlayback,
                     onSetVolume = vm::setFocusVolume,
                     onSetDuration = vm::setFocusDuration
+                )
+            } else if (homeMode == HomeMode.Meditation) {
+                MeditationScreen(
+                    mode = homeMode,
+                    onModeChange = { homeMode = it },
+                    state = state,
+                    meditation = meditation,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onStartGuide = vm::startGuide,
+                    onToggleGuidePause = vm::toggleGuidePause,
+                    onAbandonGuide = vm::abandonGuide,
+                    onCompleteReading = vm::completeReading,
+                    onSelectAmbient = vm::playAmbient,
+                    onToggleAmbient = vm::toggleAmbient,
+                    onSetVolume = vm::setMeditationVolume,
+                    onDismissCelebration = vm::dismissCelebration
                 )
             } else if (isWide) {
                 DualPaneScreen(
@@ -1279,7 +1302,7 @@ private fun DualPaneScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+                                .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1305,7 +1328,7 @@ private fun DualPaneScreen(
                     HomeModeSwitch(
                         mode = mode,
                         onModeChange = onModeChange,
-                        modifier = Modifier.padding(start = 16.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 20.dp, bottom = 12.dp)
                     )
 
                     if (scanning) {
@@ -1313,7 +1336,7 @@ private fun DualPaneScreen(
                             text = "正在扫描文件夹…",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.muted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                         )
                     }
 
@@ -2235,7 +2258,7 @@ private fun LibraryHeader(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 14.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {

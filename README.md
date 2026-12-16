@@ -1,20 +1,20 @@
 # 本地播放器 LocalPlayer
 
-一个只属于自己的 Android 本地音乐 / 视频播放器，也是一台离线的白噪音专注机：不登录、不收集数据、不后台上传播放记录。为 OPPO Find X5 / Find N5 折叠屏适配，地铁、飞机上也能安心听歌或专注。
+一个只属于自己的 Android 本地音乐 / 视频播放器，也是一台离线的专注与冥想工具：不登录、不收集数据、不后台上传播放记录。为 OPPO Find X5 / Find N5 折叠屏适配，地铁、飞机上也能安心听歌、专注或练一段冥想。
 
 - 支持格式：MP3 / WAV / MP4（含 YouTube 下载的视频）
-- 完全离线：媒体库、播放、队列、歌单、白噪音都在本机完成
+- 完全离线：媒体库、播放、队列、歌单、白噪音、冥想课程与背景音乐都在本机完成
 - 唯一联网场景：没有封面时，由你手动点击「获取封面」
 
 ## 界面截图
 
-| 媒体库 | 播放页 | 专注 |
+| 本地媒体 | 播放页 | 专注模式 |
 | --- | --- | --- |
-| <img src="docs/screenshots/library.png" width="240" alt="媒体库" /> | <img src="docs/screenshots/player.png" width="240" alt="播放页" /> | <img src="docs/screenshots/focus.png" width="240" alt="专注" /> |
+| <img src="docs/screenshots/library.png" width="240" alt="本地媒体" /> | <img src="docs/screenshots/player.png" width="240" alt="播放页" /> | <img src="docs/screenshots/focus.png" width="240" alt="专注模式" /> |
 
-| 设置 | 折叠屏双栏 |
-| --- | --- |
-| <img src="docs/screenshots/settings.png" width="300" alt="设置" /> | <img src="docs/screenshots/foldable.png" width="300" alt="折叠屏双栏" /> |
+| 冥想模式 | 引导练习 | 折叠屏双栏 |
+| --- | --- | --- |
+| <img src="docs/screenshots/meditation.png" width="240" alt="冥想模式" /> | <img src="docs/screenshots/meditation-guide.png" width="240" alt="引导练习" /> | <img src="docs/screenshots/foldable.png" width="240" alt="折叠屏双栏" /> |
 
 > 截图中的歌曲为演示用音频。
 
@@ -29,13 +29,34 @@
 - 明暗主题切换；顶部标题栏固定，列表从下方穿过并柔和虚化（毛玻璃）
 - 长文件名统一两行显示、尾部省略，列表行高整齐
 
-### 专注（白噪音）
-- 顶栏胶囊在「媒体库 / 专注」两个栏目间切换，互不打断播放状态
-- 11 种声音：雨声、雷雨、海浪、森林、篝火、咖啡馆、风扇、白噪音、粉红噪音、棕噪音、夜晚虫鸣
-- 全部由代码实时合成，24 秒无缝循环，首次点击时生成并缓存，完全离线、不打包任何音频文件
+### 专注模式（白噪音 / 自定义声音）
+- 顶栏胶囊在「本地媒体 / 专注模式 / 冥想模式」三个栏目间切换，互不打断播放状态
+- 两个声音栏目，同屏切换：
+  - **自然白噪音**：雨声、雷雨、海浪、森林、篝火、咖啡馆、风扇、白噪音、粉红噪音、棕噪音、夜晚虫鸣，共 11 种
+  - **自定义声音**：从本机导入任意音频（mp3 / m4a / flac / wav 等），导入后与内置声音一样点一下就循环播放，支持随时移除
+- 白噪音全部由代码实时合成，24 秒无缝循环，首次点击时生成并缓存，不依赖网络
+- 自定义声音走系统文件选择器（SAF）并保留读取授权，重启应用后依然可用，音频不会被复制或上传
 - 专注计时：不限时 / 15 / 30 / 45 / 60 / 90 分钟，或自定义 1–240 分钟；到点自动暂停
-- 音量单独可调，上次使用的声音、音量、时长都会记住
-- 白噪音与音乐互斥：开始白噪音会接管播放器，选择音乐会结束专注计时，不会误暂停音乐
+- 音量单独可调，上次使用的声音（含导入音频）、音量、时长都会记住
+- 专注声音与音乐互斥：开始专注声音会接管播放器，选择音乐会结束专注计时，不会误暂停音乐
+
+### 冥想模式（四阶段 · 打卡进阶）
+- 按「由易到难」分成 4 个阶段、12 个条目，单次练习 10–20 分钟，一天一节刚刚好
+
+| 阶段 | 天数 | 条目 | 训练目标 |
+| --- | --- | --- | --- |
+| 起点 · 回到呼吸 | 第 1–3 天 | 什么是正念冥想（阅读）· 十分钟呼吸锚定（10 分钟）· 身体与坐姿（12 分钟） | 能把注意力放回呼吸 1 分钟以上 |
+| 基础 · 与身体连接 | 第 4–6 天 | 走神不是失败（阅读）· 全身扫描（15 分钟）· 声音与空间（15 分钟） | 完成一次完整身体扫描 |
+| 进阶 · 念头与情绪 | 第 7–9 天 | 情绪不是敌人（阅读）· 标记念头（15 分钟）· 容纳情绪（18 分钟） | 情绪升起时能观察到它 |
+| 深入 · 慈心与日常 | 第 10–12 天 | 把觉察带回生活（阅读）· 慈心练习（18 分钟）· 开放觉察（20 分钟） | 把觉察带回日常生活 |
+
+- 阶段顺序参考 Headspace Basics 1–3、Medito 免费入门课与 MBSR 八周训练（身体扫描 → 坐姿呼吸 → 念头与情绪 → 开放觉察）
+- **打卡与解锁**：完整练完一次练习（计时归零）或读完一节内容即可打卡；前一阶段全部完成，才会解锁下一阶段
+- 练习中途结束不算打卡，只保留已练过的时间
+- 引导练习是全屏的：倒计时环 + 4 秒吸 / 6 秒呼的呼吸圆 + 逐句提示语，可暂停、可随时结束
+- 每节练习可以单独挑背景音，也可以选「安静」完全不配音
+- 顶部进度卡显示当前阶段、总进度、累计练习分钟、连续打卡天数与最近 7 天打卡点
+- **自由聆听**：8 首内置氛围音乐随时可放，音量单独可调，与课程进度无关
 
 ### 播放
 - 单一 ExoPlayer 实例承担音频与视频，支持后台播放、通知栏控制
@@ -68,8 +89,28 @@
 - Room + KSP
 - MVVM + Kotlin Coroutines / StateFlow
 - 手写 `HttpURLConnection` 请求在线封面，无第三方网络库
-- 白噪音用 Kotlin 直接合成 PCM 并写成 WAV 缓存，不含任何音频素材
+- 白噪音用 Kotlin 直接合成 PCM 并写成 WAV 缓存；氛围音乐以 `assets/focus` 与 `assets/meditation` 的形式随 APK 分发，通过 `asset:///` 直接交给 ExoPlayer
+- 自定义声音用 `OpenDocument` + `takePersistableUriPermission` 持久化授权，只记录 URI 与显示名
+- 冥想打卡进度（已完成条目、打卡日期、累计分钟）存在 `SharedPreferences`，无需数据库迁移
+- 引导练习的倒计时与呼吸动画基于 `SystemClock.elapsedRealtime()` 与 `withFrameMillis`，不依赖音频时长
 - 毛玻璃顶栏用 `GraphicsLayer` 降采样模糊实现，不依赖 `RenderEffect`，各系统版本表现一致
+
+## 素材与许可
+
+氛围音乐均来自 [Wikimedia Commons](https://commons.wikimedia.org/) 与 [incompetech.com](https://incompetech.com/)，按原授权署名使用：
+
+| 曲目 | 作者 | 许可 |
+| --- | --- | --- |
+| Spiritual Ambient | MusicLFiles | CC BY 4.0 |
+| Placid Ambient | MusicLFiles | CC BY 4.0 |
+| Meditation Impromptu 01 | Kevin MacLeod（incompetech.com） | CC BY 3.0 |
+| Monday Meditation | Wayne Kinos | CC BY 4.0 |
+| Meditation Impromptu 02 | Kevin MacLeod（incompetech.com） | CC BY 4.0 |
+| Lightless Dawn | Kevin MacLeod（incompetech.com） | CC BY 4.0 |
+| Perspectives | Kevin MacLeod（incompetech.com） | CC BY 4.0 |
+| Spacial Harvest | Kevin MacLeod（incompetech.com） | CC BY 4.0 |
+
+原始文件已转码为 56 kbps 立体声 AAC（`.m4a`）以控制安装包体积，较长的曲目截取前 8 分钟并做淡出处理。
 
 ## 构建
 
@@ -104,7 +145,8 @@ keyPassword=你的密码
 - 无账号、无统计 SDK、无广告
 - 默认完全不联网；仅当你在播放页手动点击「获取封面」时，才会带着歌曲标题请求 Deezer / iTunes 的公开搜索接口
 - 自定义背景图会复制到应用私有目录，不上传
-- 白噪音全部在本机实时合成，不下载、不上传任何声音数据
+- 白噪音全部在本机实时合成，内置音乐与冥想课程随 APK 分发，均不下载、不上传任何声音数据
+- 自定义声音只读取你自己选择的那几个文件，URI 与文件名存在本机偏好设置里，音频不会被复制到别处
 
 ## 说明
 

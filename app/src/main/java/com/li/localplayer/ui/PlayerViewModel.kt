@@ -2,10 +2,12 @@ package com.li.localplayer.ui
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,15 +18,25 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.li.localplayer.data.AmbientLibrary
+import com.li.localplayer.data.AmbientTrack
 import com.li.localplayer.data.AppDatabase
+import com.li.localplayer.data.CustomSound
+import com.li.localplayer.data.FocusSource
 import com.li.localplayer.data.FolderEntity
 import com.li.localplayer.data.MediaEntity
+import com.li.localplayer.data.MeditationLesson
+import com.li.localplayer.data.MeditationProgram
 import com.li.localplayer.data.MediaRepository
 import com.li.localplayer.data.PlaylistTrackEntity
 import com.li.localplayer.data.PlaylistWithCount
 import com.li.localplayer.data.WhiteNoiseRepository
 import com.li.localplayer.data.WhiteNoiseSound
 import com.li.localplayer.playback.PlaybackService
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +49,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 data class QueueItem(
@@ -85,14 +99,40 @@ data class BackgroundUiState(
     val customPath: String? = null
 )
 
-/** 专注模式状态：当前声音、生成中标记、倒计时与音量。 */
+/** 专注模式状态：当前声音来源、生成中标记、倒计时、音量与已导入的自定义声音。 */
 data class FocusUiState(
-    val soundKey: String = WhiteNoiseSound.RAIN.key,
+    val sourceId: String = FocusSource.NOISE + WhiteNoiseSound.RAIN.key,
+    val customSounds: List<CustomSound> = emptyList(),
     val preparing: Boolean = false,
     val remainingMs: Long = 0L,
     val durationMin: Int = 30,
     val volume: Float = 0.7f,
     val running: Boolean = false
+)
+
+/** 正在进行的引导练习：进度、当前提示语与背景音。 */
+data class GuideSessionUi(
+    val lessonId: String,
+    val title: String,
+    val totalMs: Long,
+    val remainingMs: Long,
+    val running: Boolean,
+    val cueText: String,
+    val finished: Boolean = false
+) {
+    val progress: Float
+        get() = if (totalMs <= 0L) 0f else (1f - remainingMs.toFloat() / totalMs).coerceIn(0f, 1f)
+}
+
+/** 冥想模式状态：打卡进度、累计时长、自由聆听与当前引导练习。 */
+data class MeditationUiState(
+    val completed: Set<String> = emptySet(),
+    val checkinDates: List<String> = emptyList(),
+    val totalMinutes: Int = 0,
+    val ambientKey: String = AmbientLibrary.default.key,
+    val volume: Float = 0.5f,
+    val session: GuideSessionUi? = null,
+    val celebration: String? = null
 )
 
 data class PlayerUiState(
@@ -160,6 +200,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val _focus = MutableStateFlow(loadFocusState())
     val focus: StateFlow<FocusUiState> = _focus
 
+    private val _meditation = MutableStateFlow(loadMeditationState())
+    val meditation: StateFlow<MeditationUiState> = _meditation
+
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var ticker: Job? = null
@@ -167,6 +210,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var sleepEndAt = 0L
     private var focusJob: Job? = null
     private var focusEndAt = 0L
+    private var guideJob: Job? = null
+    private var guideEndAt = 0L
 
     /** 用户是否希望看到视频画面；默认纯音频。 */
     private var videoModePreferred = false
@@ -467,6 +512,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun play(item: MediaEntity) {
         val c = controller ?: return
         leaveFocusPlayback()
+        abandonGuide()
         c.volume = 1f
         applyLoopMode(c)
         c.setMediaItems(listOf(item.toMediaItem()), 0, 0L)
@@ -518,6 +564,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             if (items.isEmpty()) return@launch
             val c = controller ?: return@launch
             leaveFocusPlayback()
+            abandonGuide()
             c.volume = 1f
             applyLoopMode(c)
             val index = startIndex.coerceIn(0, items.size - 1)
@@ -584,6 +631,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (items.isEmpty()) return 0
         if (c.mediaItemCount == 0) {
             leaveFocusPlayback()
+            abandonGuide()
             c.volume = 1f
             applyLoopMode(c)
             c.setMediaItems(items.map { it.toMediaItem() }, 0, 0L)
@@ -732,35 +780,69 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ===== 专注模式：白噪音与专注计时 =====
+    // ===== 专注模式：白噪音 / 冥想音乐 / 自定义声音 与专注计时 =====
 
     private fun loadFocusState(): FocusUiState {
-        val key = WhiteNoiseSound.fromKey(loopPrefs.getString("focus_sound", null))?.key
-            ?: WhiteNoiseSound.RAIN.key
+        val stored = loopPrefs.getString("focus_source", null)
+            ?: loopPrefs.getString("focus_sound", null)?.let { FocusSource.NOISE + it }
         val volume = loopPrefs.getInt("focus_volume", 70) / 100f
         val duration = loopPrefs.getInt("focus_duration", 30)
+        val customs = loadCustomSounds()
+        val source = stored?.takeIf { id ->
+            when {
+                id.startsWith(FocusSource.NOISE) ->
+                    WhiteNoiseSound.fromKey(id.removePrefix(FocusSource.NOISE)) != null
+
+                id.startsWith(FocusSource.CUSTOM) ->
+                    customs.any { it.uri == id.removePrefix(FocusSource.CUSTOM) }
+
+                else -> false
+            }
+        } ?: FocusSource.NOISE + WhiteNoiseSound.RAIN.key
         return FocusUiState(
-            soundKey = key,
+            sourceId = source,
+            customSounds = customs,
             durationMin = duration.coerceIn(0, 240),
             volume = volume.coerceIn(0f, 1f)
         )
     }
 
-    private fun noiseMediaId(key: String) = "noise:$key"
-
-    private fun currentNoiseKey(): String? {
-        val id = controller?.currentMediaItem?.mediaId ?: return null
-        return if (id.startsWith("noise:")) id.removePrefix("noise:") else null
+    private fun loadCustomSounds(): List<CustomSound> {
+        val raw = loopPrefs.getString("focus_custom_sounds", null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val uri = item.optString("uri")
+                    if (uri.isNotEmpty()) {
+                        add(CustomSound(uri, item.optString("name").ifBlank { "自定义声音" }))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
-    /** 播放某一种白噪音：会替换掉正在播放的音乐（同一时间只播一个声音）。 */
-    fun playNoise(sound: WhiteNoiseSound) {
-        _focus.update { it.copy(soundKey = sound.key, preparing = true) }
-        loopPrefs.edit().putString("focus_sound", sound.key).apply()
+    private fun saveCustomSounds(sounds: List<CustomSound>) {
+        val array = JSONArray()
+        sounds.forEach { sound ->
+            array.put(JSONObject().put("uri", sound.uri).put("name", sound.displayName))
+        }
+        loopPrefs.edit().putString("focus_custom_sounds", array.toString()).apply()
+    }
+
+    private fun currentFocusSourceId(): String? {
+        val id = controller?.currentMediaItem?.mediaId
+        return if (FocusSource.isFocus(id)) id else null
+    }
+
+    /** 真正把某个来源交给播放器：单曲循环、固定音量、禁用视频轨。 */
+    private fun startFocusSource(mediaId: String, uri: Uri, title: String, artist: String) {
+        _focus.update { it.copy(sourceId = mediaId, preparing = true) }
+        loopPrefs.edit().putString("focus_source", mediaId).apply()
         viewModelScope.launch {
-            val file = noiseRepository.loopFile(sound)
             val c = controller
-            if (file == null || c == null) {
+            if (c == null) {
                 _focus.update { it.copy(preparing = false) }
                 return@launch
             }
@@ -772,12 +854,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 .build()
             c.setMediaItem(
                 MediaItem.Builder()
-                    .setMediaId(noiseMediaId(sound.key))
-                    .setUri(Uri.fromFile(file))
+                    .setMediaId(mediaId)
+                    .setUri(uri)
                     .setMediaMetadata(
                         MediaMetadata.Builder()
-                            .setTitle(sound.label)
-                            .setArtist("专注白噪音")
+                            .setTitle(title)
+                            .setArtist(artist)
                             .setIsBrowsable(false)
                             .setIsPlayable(true)
                             .build()
@@ -790,14 +872,89 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 播放某一种白噪音：会替换掉正在播放的音乐（同一时间只播一个声音）。 */
+    fun playNoise(sound: WhiteNoiseSound) {
+        val mediaId = FocusSource.NOISE + sound.key
+        _focus.update { it.copy(sourceId = mediaId, preparing = true) }
+        viewModelScope.launch {
+            val file = noiseRepository.loopFile(sound)
+            if (file == null) {
+                _focus.update { it.copy(preparing = false) }
+                return@launch
+            }
+            startFocusSource(mediaId, Uri.fromFile(file), sound.label, "专注白噪音")
+        }
+    }
+
+    /** 播放用户导入的本地音频。 */
+    fun playCustomSound(sound: CustomSound) {
+        startFocusSource(sound.sourceId, Uri.parse(sound.uri), sound.displayName, "自定义声音")
+    }
+
+    /** 导入本地音频：记住读取权限、按显示名入库。 */
+    fun addCustomSound(uri: Uri) {
+        val context = getApplication<Application>()
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst() && cursor.columnCount > 0) cursor.getString(0) else null
+                }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "自定义声音"
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val updated = _focus.value.customSounds.filterNot { it.uri == uri.toString() } +
+            CustomSound(uri.toString(), name)
+        saveCustomSounds(updated)
+        _focus.update { it.copy(customSounds = updated) }
+    }
+
+    fun removeCustomSound(sound: CustomSound) {
+        val updated = _focus.value.customSounds.filterNot { it.uri == sound.uri }
+        saveCustomSounds(updated)
+        _focus.update { it.copy(customSounds = updated) }
+        runCatching {
+            getApplication<Application>().contentResolver.releasePersistableUriPermission(
+                Uri.parse(sound.uri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        // 删掉的正是当前选中的声音时，回退到默认雨声，避免卡片指向一个已不存在的条目。
+        val isPlayingThis = currentFocusSourceId() == sound.sourceId
+        if (isPlayingThis) controller?.pause()
+        if (isPlayingThis || _focus.value.sourceId == sound.sourceId) {
+            val fallback = FocusSource.NOISE + WhiteNoiseSound.RAIN.key
+            focusJob?.cancel()
+            loopPrefs.edit().putString("focus_source", fallback).apply()
+            _focus.update { it.copy(sourceId = fallback, remainingMs = 0L, running = false) }
+        }
+    }
+
     /** 专注页的大按钮：在播放/暂停与重新开始上一次声音之间切换。 */
     fun toggleFocusPlayback() {
         val c = controller ?: return
-        val sound = WhiteNoiseSound.fromKey(_focus.value.soundKey) ?: WhiteNoiseSound.RAIN
-        if (currentNoiseKey() == sound.key) {
+        val sourceId = _focus.value.sourceId
+        if (currentFocusSourceId() == sourceId) {
             if (c.isPlaying) c.pause() else c.play()
         } else {
-            playNoise(sound)
+            restoreFocusSource(sourceId)
+        }
+    }
+
+    private fun restoreFocusSource(sourceId: String) {
+        when {
+            sourceId.startsWith(FocusSource.NOISE) ->
+                WhiteNoiseSound.fromKey(sourceId.removePrefix(FocusSource.NOISE))?.let { playNoise(it) }
+
+            sourceId.startsWith(FocusSource.CUSTOM) -> {
+                val uri = sourceId.removePrefix(FocusSource.CUSTOM)
+                _focus.value.customSounds.firstOrNull { it.uri == uri }?.let { playCustomSound(it) }
+            }
         }
     }
 
@@ -805,10 +962,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val volume = value.coerceIn(0f, 1f)
         _focus.update { it.copy(volume = volume) }
         loopPrefs.edit().putInt("focus_volume", (volume * 100).roundToInt()).apply()
-        if (currentNoiseKey() != null) controller?.volume = volume
+        if (currentFocusSourceId() != null) controller?.volume = volume
     }
 
-    /** 设置专注时长（分钟），0 表示不限时；到点后自动暂停白噪音。 */
+    /** 设置专注时长（分钟），0 表示不限时；到点后自动暂停当前专注声音。 */
     fun setFocusDuration(minutes: Int) {
         focusJob?.cancel()
         val clamped = minutes.coerceIn(0, 240)
@@ -825,7 +982,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 val remaining = focusEndAt - SystemClock.elapsedRealtime()
                 if (remaining <= 0L) {
-                    if (currentNoiseKey() != null) controller?.pause()
+                    if (currentFocusSourceId() != null) controller?.pause()
                     _focus.update { it.copy(remainingMs = 0L, running = false) }
                     break
                 }
@@ -839,6 +996,257 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun leaveFocusPlayback() {
         focusJob?.cancel()
         _focus.update { it.copy(remainingMs = 0L, running = false) }
+    }
+
+    // ===== 冥想模式：阶段课程、打卡与自由聆听 =====
+
+    private fun loadMeditationState(): MeditationUiState {
+        val completed = runCatching {
+            val array = JSONArray(loopPrefs.getString("meditation_completed", "[]"))
+            buildSet {
+                for (index in 0 until array.length()) {
+                    val id = array.optString(index)
+                    if (id.isNotBlank()) add(id)
+                }
+            }
+        }.getOrDefault(emptySet())
+        val dates = runCatching {
+            val array = JSONArray(loopPrefs.getString("meditation_dates", "[]"))
+            buildList {
+                for (index in 0 until array.length()) {
+                    val day = array.optString(index)
+                    if (day.isNotBlank()) add(day)
+                }
+            }
+        }.getOrDefault(emptyList())
+        return MeditationUiState(
+            completed = completed,
+            checkinDates = dates.sorted(),
+            totalMinutes = loopPrefs.getInt("meditation_minutes", 0),
+            ambientKey = AmbientLibrary.fromKey(loopPrefs.getString("meditation_ambient", null))?.key
+                ?: AmbientLibrary.default.key,
+            volume = (loopPrefs.getInt("meditation_volume", 50) / 100f).coerceIn(0f, 1f)
+        )
+    }
+
+    private fun todayKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private fun stageUnlocked(index: Int, completed: Set<String>): Boolean {
+        if (index <= 1) return true
+        val previous = MeditationProgram.stages.firstOrNull { it.index == index - 1 } ?: return true
+        return previous.lessons.all { it.id in completed }
+    }
+
+    /** 记录一次打卡：完成条目、累计练习分钟，并按天记一次打卡日期。 */
+    private fun markCompleted(lesson: MeditationLesson, minutes: Int) {
+        val current = _meditation.value
+        val completed = current.completed + lesson.id
+        val dates = (current.checkinDates + todayKey()).distinct().sorted()
+        val total = current.totalMinutes + minutes
+        loopPrefs.edit()
+            .putString("meditation_completed", JSONArray(completed.toList()).toString())
+            .putString("meditation_dates", JSONArray(dates).toString())
+            .putInt("meditation_minutes", total)
+            .apply()
+        _meditation.update {
+            it.copy(completed = completed, checkinDates = dates, totalMinutes = total)
+        }
+    }
+
+    /** 解锁下一阶段时给出提示文案，否则返回普通打卡文案。 */
+    private fun checkinMessage(
+        lesson: MeditationLesson,
+        beforeCompleted: Set<String>,
+        action: String
+    ): String {
+        val stage = MeditationProgram.stageOf(lesson.id)
+        val next = stage?.let { current ->
+            MeditationProgram.stages.firstOrNull { it.index == current.index + 1 }
+        }
+        val unlockedNow = next != null &&
+            !stageUnlocked(next.index, beforeCompleted) &&
+            stageUnlocked(next.index, _meditation.value.completed)
+        return if (unlockedNow && next != null) {
+            "$action · 已解锁「${next.title}」"
+        } else {
+            "$action · 连续练习保持中"
+        }
+    }
+
+    private fun startAmbientPlayback(track: AmbientTrack) {
+        _meditation.update { it.copy(ambientKey = track.key) }
+        loopPrefs.edit().putString("meditation_ambient", track.key).apply()
+        viewModelScope.launch {
+            val c = controller ?: return@launch
+            c.volume = _meditation.value.volume
+            c.repeatMode = Player.REPEAT_MODE_ONE
+            c.shuffleModeEnabled = false
+            c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
+            c.setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(track.mediaId)
+                    .setUri(Uri.parse(track.assetUri))
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(track.label)
+                            .setArtist("冥想背景音")
+                            .setIsBrowsable(false)
+                            .setIsPlayable(true)
+                            .build()
+                    )
+                    .build()
+            )
+            c.prepare()
+            c.play()
+        }
+    }
+
+    /** 自由聆听：选一首氛围音乐循环播放，会结束正在进行的引导练习。 */
+    fun playAmbient(track: AmbientTrack) {
+        leaveFocusPlayback()
+        abandonGuide()
+        startAmbientPlayback(track)
+    }
+
+    /** 自由聆听区的播放按钮：在同一首曲子上切换播放 / 暂停。 */
+    fun toggleAmbient() {
+        val c = controller ?: return
+        val track = AmbientLibrary.fromKey(_meditation.value.ambientKey) ?: return
+        if (c.currentMediaItem?.mediaId == track.mediaId) {
+            if (c.isPlaying) c.pause() else c.play()
+        } else {
+            playAmbient(track)
+        }
+    }
+
+    fun setMeditationVolume(value: Float) {
+        val volume = value.coerceIn(0f, 1f)
+        _meditation.update { it.copy(volume = volume) }
+        loopPrefs.edit().putInt("meditation_volume", (volume * 100).roundToInt()).apply()
+        if (AmbientLibrary.fromMediaId(controller?.currentMediaItem?.mediaId) != null) {
+            controller?.volume = volume
+        }
+    }
+
+    /** 开始一次引导练习；ambientKey 为 null 表示不带背景音。 */
+    fun startGuide(lessonId: String, ambientKey: String?) {
+        val lesson = MeditationProgram.lesson(lessonId) ?: return
+        if (lesson.cues.isEmpty()) return
+        leaveFocusPlayback()
+        if (ambientKey == null) controller?.pause()
+        guideJob?.cancel()
+        val totalMs = lesson.minutes * 60_000L
+        guideEndAt = SystemClock.elapsedRealtime() + totalMs
+        _meditation.update {
+            it.copy(
+                session = GuideSessionUi(
+                    lessonId = lesson.id,
+                    title = lesson.title,
+                    totalMs = totalMs,
+                    remainingMs = totalMs,
+                    running = true,
+                    cueText = lesson.cues.first().text
+                ),
+                celebration = null
+            )
+        }
+        AmbientLibrary.fromKey(ambientKey)?.let { startAmbientPlayback(it) }
+        guideJob = viewModelScope.launch {
+            while (isActive) {
+                val session = _meditation.value.session ?: break
+                if (session.lessonId != lesson.id) break
+                if (!session.running) {
+                    delay(200L)
+                    continue
+                }
+                val remaining = guideEndAt - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) {
+                    finishGuide()
+                    break
+                }
+                val progress = 1f - remaining.toFloat() / totalMs
+                val cue = lesson.cues.lastOrNull { it.at <= progress }?.text ?: session.cueText
+                _meditation.update {
+                    it.copy(session = session.copy(remainingMs = remaining, cueText = cue))
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    fun toggleGuidePause() {
+        val session = _meditation.value.session ?: return
+        if (session.finished) return
+        if (session.running) {
+            val remaining = (guideEndAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            _meditation.update {
+                it.copy(session = session.copy(running = false, remainingMs = remaining))
+            }
+            if (AmbientLibrary.fromMediaId(controller?.currentMediaItem?.mediaId) != null) {
+                controller?.pause()
+            }
+        } else {
+            guideEndAt = SystemClock.elapsedRealtime() + session.remainingMs
+            _meditation.update { it.copy(session = session.copy(running = true)) }
+            val ambient = AmbientLibrary.fromKey(_meditation.value.ambientKey)
+            if (ambient != null && controller?.currentMediaItem?.mediaId == ambient.mediaId) {
+                controller?.play()
+            }
+        }
+    }
+
+    /** 提前结束：不计入打卡。 */
+    fun abandonGuide() {
+        guideJob?.cancel()
+        if (AmbientLibrary.fromMediaId(controller?.currentMediaItem?.mediaId) != null) {
+            controller?.pause()
+        }
+        _meditation.update { it.copy(session = null) }
+    }
+
+    /** 完整练完一次：计时归零后写入打卡。 */
+    private fun finishGuide() {
+        val session = _meditation.value.session ?: return
+        val lesson = MeditationProgram.lesson(session.lessonId) ?: return
+        if (AmbientLibrary.fromMediaId(controller?.currentMediaItem?.mediaId) != null) {
+            controller?.pause()
+        }
+        val before = _meditation.value.completed
+        markCompleted(lesson, lesson.minutes)
+        val message = checkinMessage(lesson, before, "打卡成功 · 《${lesson.title}》")
+        _meditation.update {
+            it.copy(
+                session = session.copy(
+                    remainingMs = 0L,
+                    running = false,
+                    finished = true,
+                    cueText = "练习结束，慢慢睁开眼睛。"
+                ),
+                celebration = message
+            )
+        }
+    }
+
+    /** 阅读完一段课程内容后打卡。 */
+    fun completeReading(lessonId: String) {
+        val lesson = MeditationProgram.lesson(lessonId) ?: return
+        if (lesson.id in _meditation.value.completed) {
+            _meditation.update {
+                it.copy(celebration = "这一段已经打过卡了 · 《${lesson.title}》")
+            }
+            return
+        }
+        val before = _meditation.value.completed
+        markCompleted(lesson, 0)
+        val message = checkinMessage(lesson, before, "打卡成功 · 学完《${lesson.title}》")
+        _meditation.update { it.copy(celebration = message) }
+    }
+
+    fun dismissCelebration() {
+        _meditation.update { it.copy(celebration = null) }
     }
 
     fun addFolder(uri: Uri) {
@@ -857,6 +1265,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         ticker?.cancel()
         sleepJob?.cancel()
         focusJob?.cancel()
+        guideJob?.cancel()
         controller?.removeListener(playerListener)
         controller?.release()
         controller = null

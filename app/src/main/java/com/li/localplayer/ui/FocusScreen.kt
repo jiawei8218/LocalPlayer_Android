@@ -1,5 +1,9 @@
 package com.li.localplayer.ui
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,13 +18,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,11 +30,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -56,28 +62,53 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.li.localplayer.data.CustomSound
+import com.li.localplayer.data.FocusSource
 import com.li.localplayer.data.WhiteNoiseSound
 import com.li.localplayer.ui.theme.AppTheme
 
-/** 专注模式：白噪音选择 + 自定义专注时长，与媒体库平行的一个栏目。 */
+/** 当前专注声音在界面上的展示信息。 */
+private data class FocusSourceInfo(
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector
+)
+
+private fun focusSourceInfo(sourceId: String, customSounds: List<CustomSound>): FocusSourceInfo =
+    if (sourceId.startsWith(FocusSource.CUSTOM)) {
+        val uri = sourceId.removePrefix(FocusSource.CUSTOM)
+        val custom = customSounds.firstOrNull { it.uri == uri }
+        FocusSourceInfo(
+            label = custom?.displayName ?: "自定义声音",
+            subtitle = "本机导入",
+            icon = Icons.Filled.LibraryMusic
+        )
+    } else {
+        val sound = WhiteNoiseSound.fromKey(sourceId.removePrefix(FocusSource.NOISE))
+            ?: WhiteNoiseSound.RAIN
+        FocusSourceInfo(sound.label, sound.subtitle, sound.icon())
+    }
+
+/** 专注模式：自然白噪音 / 自定义声音 + 专注时长，与本地媒体、冥想模式平行的栏目。 */
 @Composable
 fun FocusScreen(
     mode: HomeMode,
@@ -87,11 +118,15 @@ fun FocusScreen(
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onSelectSound: (WhiteNoiseSound) -> Unit,
+    onSelectCustom: (CustomSound) -> Unit,
+    onImportSound: (Uri) -> Unit,
+    onRemoveCustom: (CustomSound) -> Unit,
     onToggle: () -> Unit,
     onSetVolume: (Float) -> Unit,
     onSetDuration: (Int) -> Unit
 ) {
     val colors = AppTheme.colors
+    val context = LocalContext.current
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val headerTopPadding = with(density) { headerHeightPx.toDp() }
@@ -100,10 +135,17 @@ fun FocusScreen(
     var showCustomDialog by remember { mutableStateOf(false) }
     var customText by remember { mutableStateOf("") }
 
-    val selectedSound = WhiteNoiseSound.fromKey(focus.soundKey) ?: WhiteNoiseSound.RAIN
-    val activeKey = state.mediaId.removePrefix("noise:")
-    val noiseSelected = state.mediaId.startsWith("noise:")
-    val noisePlaying = noiseSelected && state.isPlaying
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportSound(uri)
+            Toast.makeText(context, "已导入自定义声音", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val source = focusSourceInfo(focus.sourceId, focus.customSounds)
+    val playing = state.isPlaying && state.mediaId == focus.sourceId
 
     Box(Modifier.fillMaxSize().background(colors.paper)) {
         Box(
@@ -111,77 +153,113 @@ fun FocusScreen(
                 .fillMaxSize()
                 .captureGlass(glassLayer)
         ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = headerTopPadding + 12.dp,
-                bottom = 28.dp,
-                start = 20.dp,
-                end = 20.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item(key = "now") {
-                FocusNowCard(
-                    sound = selectedSound,
-                    active = noiseSelected && activeKey == selectedSound.key,
-                    playing = noisePlaying && activeKey == selectedSound.key,
-                    preparing = focus.preparing,
-                    running = focus.running,
-                    remainingMs = focus.remainingMs,
-                    durationMin = focus.durationMin,
-                    volume = focus.volume,
-                    onToggle = onToggle,
-                    onVolume = onSetVolume
-                )
-            }
-            item(key = "duration") {
-                Column {
-                    SectionTitle("专注时长", "到点自动暂停")
-                    Spacer(Modifier.height(10.dp))
-                    DurationPicker(
-                        durationMin = focus.durationMin,
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = headerTopPadding + 12.dp,
+                    bottom = 28.dp,
+                    start = 20.dp,
+                    end = 20.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item(key = "now") {
+                    FocusNowCard(
+                        source = source,
+                        active = state.mediaId == focus.sourceId,
+                        playing = playing,
+                        preparing = focus.preparing,
                         running = focus.running,
-                        onPreset = onSetDuration,
-                        onCustom = {
-                            customText = if (focus.durationMin > 0) focus.durationMin.toString() else ""
-                            showCustomDialog = true
+                        remainingMs = focus.remainingMs,
+                        durationMin = focus.durationMin,
+                        volume = focus.volume,
+                        onToggle = onToggle,
+                        onVolume = onSetVolume
+                    )
+                }
+                item(key = "duration") {
+                    Column {
+                        SectionTitle("专注时长", "到点自动暂停")
+                        Spacer(Modifier.height(10.dp))
+                        DurationPicker(
+                            durationMin = focus.durationMin,
+                            running = focus.running,
+                            onPreset = onSetDuration,
+                            onCustom = {
+                                customText =
+                                    if (focus.durationMin > 0) focus.durationMin.toString() else ""
+                                showCustomDialog = true
+                            }
+                        )
+                    }
+                }
+                item(key = "noise-title") {
+                    SectionTitle("自然白噪音", "本机实时合成 · 完全离线")
+                }
+                val noiseRows = WhiteNoiseSound.entries.chunked(2)
+                items(noiseRows.size, key = { "noise-row-$it" }) { index ->
+                    val row = noiseRows[index]
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { sound ->
+                            val id = FocusSource.NOISE + sound.key
+                            val selected = focus.sourceId == id
+                            SoundTile(
+                                label = sound.label,
+                                subtitle = sound.subtitle,
+                                icon = sound.icon(),
+                                selected = selected,
+                                playing = playing && selected,
+                                preparing = focus.preparing && selected,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSelectSound(sound) }
+                            )
                         }
+                        if (row.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                item(key = "custom-title") {
+                    SectionTitle("自定义声音", "导入本机音频")
+                }
+                item(key = "custom-import") {
+                    ImportTile(
+                        onClick = { importLauncher.launch(arrayOf("audio/*")) }
+                    )
+                }
+                if (focus.customSounds.isEmpty()) {
+                    item(key = "custom-empty") {
+                        Text(
+                            text = "还没有导入音频。点上方按钮，从手机里选一首歌或一段录音，导入后就能像内置声音一样循环播放。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.muted
+                        )
+                    }
+                }
+                items(
+                    count = focus.customSounds.size,
+                    key = { "custom-${focus.customSounds[it].uri}" }
+                ) { index ->
+                    val sound = focus.customSounds[index]
+                    val selected = focus.sourceId == sound.sourceId
+                    CustomSoundRow(
+                        sound = sound,
+                        selected = selected,
+                        playing = playing && selected,
+                        preparing = focus.preparing && selected,
+                        onClick = { onSelectCustom(sound) },
+                        onRemove = { onRemoveCustom(sound) }
+                    )
+                }
+                item(key = "hint") {
+                    Text(
+                        text = "同一时间只播放一个声音：开启专注声音时会自动暂停正在播放的音乐。冥想、助眠与背景音乐在「冥想模式」里。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
-            item(key = "sounds-title") {
-                SectionTitle("声音", "点击即可播放，自动循环")
-            }
-            val rows = WhiteNoiseSound.entries.chunked(2)
-            items(rows.size, key = { "sound-row-$it" }) { index ->
-                val row = rows[index]
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { sound ->
-                        val selected = focus.soundKey == sound.key
-                        SoundTile(
-                            sound = sound,
-                            selected = selected,
-                            playing = noisePlaying && activeKey == sound.key,
-                            preparing = focus.preparing && selected,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onSelectSound(sound) }
-                        )
-                    }
-                    if (row.size == 1) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-            item(key = "hint") {
-                Text(
-                    text = "白噪音由本机实时合成，完全离线；开启白噪音时会自动暂停正在播放的音乐。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.muted,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
         }
 
         if (headerHeightPx > 0) {
@@ -229,7 +307,7 @@ fun FocusScreen(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "白噪音 · 助眠与深度工作",
+                        text = "白噪音 · 专注计时与深度工作",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.muted
                     )
@@ -269,7 +347,7 @@ fun FocusScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "到点后自动暂停白噪音，适合午休、番茄钟或睡前使用。",
+                        text = "到点后自动暂停当前声音，适合午休、番茄钟或睡前使用。",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.muted
                     )
@@ -299,7 +377,7 @@ fun FocusScreen(
 
 @Composable
 private fun FocusNowCard(
-    sound: WhiteNoiseSound,
+    source: FocusSourceInfo,
     active: Boolean,
     playing: Boolean,
     preparing: Boolean,
@@ -341,7 +419,7 @@ private fun FocusNowCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = sound.icon(),
+                        imageVector = source.icon,
                         contentDescription = null,
                         tint = colors.accentText,
                         modifier = Modifier.size(20.dp)
@@ -350,20 +428,24 @@ private fun FocusNowCard(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = sound.label,
+                        text = source.label,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = when {
-                            preparing -> "正在生成声音…"
+                            preparing -> "正在准备声音…"
                             playing -> "播放中 · 自动循环"
                             active -> "已暂停"
-                            else -> sound.subtitle
+                            else -> source.subtitle
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -507,7 +589,9 @@ private fun DurationChip(label: String, active: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun SoundTile(
-    sound: WhiteNoiseSound,
+    label: String,
+    subtitle: String,
+    icon: ImageVector,
     selected: Boolean,
     playing: Boolean,
     preparing: Boolean,
@@ -541,7 +625,7 @@ private fun SoundTile(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = sound.icon(),
+                    imageVector = icon,
                     contentDescription = null,
                     tint = if (selected) colors.onAccent else colors.muted,
                     modifier = Modifier.size(18.dp)
@@ -565,7 +649,7 @@ private fun SoundTile(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = sound.label,
+            text = label,
             style = MaterialTheme.typography.titleSmall,
             color = if (selected) colors.accentText else colors.ink,
             fontWeight = FontWeight.SemiBold,
@@ -573,12 +657,153 @@ private fun SoundTile(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = sound.subtitle,
+            text = subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = colors.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun ImportTile(onClick: () -> Unit) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.raised.copy(alpha = 0.62f))
+            .border(1.dp, colors.hairline.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(colors.accentSoft),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = colors.accentText,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = "导入本地音频",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.ink,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "支持 mp3 / m4a / flac / wav 等格式",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.muted,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun CustomSoundRow(
+    sound: CustomSound,
+    selected: Boolean,
+    playing: Boolean,
+    preparing: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val background by animateColorAsState(
+        targetValue = if (selected) colors.accentSoft else colors.raised.copy(alpha = 0.62f),
+        animationSpec = tween(180),
+        label = "customRow"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(background)
+            .border(
+                1.dp,
+                if (selected) colors.accent.copy(alpha = 0.5f) else colors.hairline.copy(alpha = 0.6f),
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(if (selected) colors.accent else colors.tile),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.LibraryMusic,
+                contentDescription = null,
+                tint = if (selected) colors.onAccent else colors.muted,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = sound.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) colors.accentText else colors.ink,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = when {
+                    preparing && selected -> "正在准备…"
+                    playing -> "播放中 · 自动循环"
+                    selected -> "已暂停"
+                    else -> "本机导入"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted
+            )
+        }
+        if (preparing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                color = colors.accentText,
+                strokeWidth = 2.dp
+            )
+        } else if (playing) {
+            Icon(
+                imageVector = Icons.Filled.GraphicEq,
+                contentDescription = "正在播放",
+                tint = colors.accentText,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = Icons.Filled.DeleteOutline,
+                contentDescription = "移除",
+                tint = colors.muted,
+                modifier = Modifier.size(19.dp)
+            )
+        }
     }
 }
 
@@ -596,7 +821,9 @@ private fun SectionTitle(title: String, subtitle: String) {
         Text(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall,
-            color = colors.muted
+            color = colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
