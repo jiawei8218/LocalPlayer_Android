@@ -24,6 +24,8 @@ import com.li.localplayer.data.AppDatabase
 import com.li.localplayer.data.CustomSound
 import com.li.localplayer.data.FocusSource
 import com.li.localplayer.data.FolderEntity
+import com.li.localplayer.data.Lyrics
+import com.li.localplayer.data.LyricsRepository
 import com.li.localplayer.data.MediaEntity
 import com.li.localplayer.data.MeditationLesson
 import com.li.localplayer.data.MeditationProgram
@@ -37,6 +39,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import com.li.localplayer.data.parseTitleAndArtist
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,6 +55,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
+
+private const val KEY_SAVED_QUEUE = "saved_queue_v1"
 
 data class QueueItem(
     val index: Int,
@@ -82,6 +87,21 @@ data class SleepUiState(
     val mode: SleepMode = SleepMode.Off,
     val remainingMs: Long = 0L,
     val minutes: Int = 0
+)
+
+/** 播放页主视觉：专辑封面 / 滚动歌词 / 磁带机。 */
+enum class PlayerDisplayMode(val label: String) {
+    Artwork("封面"),
+    Lyrics("歌词"),
+    Cassette("磁带")
+}
+
+/** 歌词状态：Idle 未获取，Loading 搜索中，Ready 已就绪，NotFound 未找到。 */
+enum class LyricsStatus { Idle, Loading, Ready, NotFound }
+
+data class LyricsUiState(
+    val status: LyricsStatus = LyricsStatus.Idle,
+    val lyrics: Lyrics? = null
 )
 
 /** 播放页背景样式。 */
@@ -147,6 +167,7 @@ data class PlayerUiState(
     val hasVideo: Boolean = false,
     val videoMode: Boolean = false,
     val speed: Float = 1f,
+    val speedOnlyCurrent: Boolean = false,
     val loopMode: LoopMode = LoopMode.All,
     val currentIndex: Int = 0,
     val queue: List<QueueItem> = emptyList()
@@ -175,12 +196,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val scanning: StateFlow<Boolean> = _scanning
 
     private val loopPrefs = getApplication<Application>()
-        .getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)
+        .getSharedPreferences(PlaybackService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
     private var loopMode: LoopMode = LoopMode.entries
         .firstOrNull { it.name == loopPrefs.getString("loop_mode", null) }
         ?: LoopMode.All
+    private var speedOnlyCurrent: Boolean =
+        loopPrefs.getBoolean("speed_only_current", false)
+    private var lastSyncedMediaId: String = ""
 
-    private val _playerState = MutableStateFlow(PlayerUiState(loopMode = loopMode))
+    private val _playerState = MutableStateFlow(
+        PlayerUiState(loopMode = loopMode, speedOnlyCurrent = speedOnlyCurrent)
+    )
     val playerState: StateFlow<PlayerUiState> = _playerState
 
     private val artworkRepository = com.li.localplayer.data.ArtworkRepository(app)
@@ -189,6 +215,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _details = MutableStateFlow(TrackDetails())
     val details: StateFlow<TrackDetails> = _details
+
+    private val lyricsRepository = LyricsRepository(app)
+    private val _lyrics = MutableStateFlow(LyricsUiState())
+    val lyrics: StateFlow<LyricsUiState> = _lyrics
+
+    /** 播放页主视觉模式，记住上次的选择。 */
+    private val _displayMode = MutableStateFlow(
+        PlayerDisplayMode.entries
+            .firstOrNull { it.name == loopPrefs.getString("display_mode", null) }
+            ?: PlayerDisplayMode.Artwork
+    )
+    val displayMode: StateFlow<PlayerDisplayMode> = _displayMode
 
     private val _background = MutableStateFlow(loadBackgroundState())
     val background: StateFlow<BackgroundUiState> = _background
@@ -211,7 +249,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var focusJob: Job? = null
     private var focusEndAt = 0L
     private var guideJob: Job? = null
-    private var guideEndAt = 0L
+    private var guideLastTick = 0L
+    private var lastQueuePersistAt = 0L
+    private var queueRestoreRequested = false
+    private val queuePersistLock = Any()
 
     /** 用户是否希望看到视频画面；默认纯音频。 */
     private var videoModePreferred = false
@@ -219,17 +260,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             syncState()
-        }
-
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                pauseIfEndOfTrackTimer()
-            }
-        }
-
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
-                pauseIfEndOfTrackTimer()
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+            ) {
+                persistQueue(player)
             }
         }
     }
@@ -248,10 +283,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
                     .build()
                 applyLoopMode(connected)
+                restoreSavedQueue(connected)
                 syncState()
                 startTicker()
             }
         }, ContextCompat.getMainExecutor(context))
+        restoreSleepTimer()
+        restoreFocusTimer()
 
         // 冷启动时恢复自定义背景图。
         val backgroundPath = _background.value.customPath
@@ -271,7 +309,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 if (c != null && c.isPlaying) {
                     _playerState.update { it.copy(positionMs = c.currentPosition) }
                 }
-                delay(400)
+                if (_sleep.value.mode == SleepMode.EndOfTrack &&
+                    loopPrefs.getString(PlaybackService.KEY_SLEEP_MODE, null) != SleepMode.EndOfTrack.name
+                ) {
+                    _sleep.value = SleepUiState()
+                }
+                // 播放中每 2 秒落盘一次队列与进度，进程被强杀时最多损失 2 秒进度。
+                val now = SystemClock.elapsedRealtime()
+                if (c != null && now - lastQueuePersistAt >= 2_000L) {
+                    lastQueuePersistAt = now
+                    persistQueue(c)
+                }
+                delay(150)
             }
         }
     }
@@ -279,6 +328,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncState() {
         val c = controller ?: return
         val item = if (c.currentMediaItemIndex in 0 until c.mediaItemCount) c.currentMediaItem else null
+        val mediaId = item?.mediaId.orEmpty()
+        // 开了「只应用到当前节目」时，切歌后自动把倍速恢复为 1.0x。
+        if (mediaId != lastSyncedMediaId) {
+            val previous = lastSyncedMediaId
+            lastSyncedMediaId = mediaId
+            if (previous.isNotBlank() && mediaId.isNotBlank() &&
+                speedOnlyCurrent && c.playbackParameters.speed != 1f
+            ) {
+                c.setPlaybackSpeed(1f)
+            }
+        }
         val hasVideo = c.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
         val queue = buildList {
             for (index in 0 until c.mediaItemCount) {
@@ -306,12 +366,24 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             hasVideo = hasVideo,
             videoMode = videoModePreferred,
             speed = c.playbackParameters.speed,
+            speedOnlyCurrent = speedOnlyCurrent,
             loopMode = loopMode,
             currentIndex = c.currentMediaItemIndex,
             queue = queue
         )
         refreshCover(item?.mediaId.orEmpty())
         refreshDetails(item?.mediaId.orEmpty())
+        refreshLyrics(item?.mediaId.orEmpty())
+
+        // 外部暂停/恢复专注声音（通知栏、耳机、迷你播放栏）时同步专注计时器。
+        val fid = currentFocusSourceId()
+        if (fid != null && _focus.value.durationMin > 0 && c.isPlaying != _focus.value.running) {
+            if (c.isPlaying) {
+                startFocusTimerCountdown(resetToFull = _focus.value.remainingMs <= 0L)
+            } else {
+                pauseFocusTimer()
+            }
+        }
     }
 
     /** 封面状态：None 未加载，Ready 已显示，Missing 无内嵌封面（显示获取按钮），Fetching 获取中，NotFound 获取失败。 */
@@ -341,10 +413,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         coverJob = viewModelScope.launch {
             val bytes = artworkRepository.localArtwork(uri)
             val bitmap = bytes?.let { artworkRepository.decode(it) }
+            if (uri != coverUri) return@launch
             _cover.value = CoverUiState(
                 bitmap = bitmap,
                 status = if (bitmap != null) CoverStatus.Ready else CoverStatus.Missing
             )
+            // 内嵌封面首次落盘后，立刻同步到 MediaItem，通知栏封面不用等切歌才更新。
+            if (bytes != null) refreshQueueArtwork(uri)
         }
     }
 
@@ -374,19 +449,106 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (uri.isNullOrBlank() || title.isBlank()) return
         if (_cover.value.status == CoverStatus.Fetching) return
         _cover.value = _cover.value.copy(status = CoverStatus.Fetching)
+        val forceTitle = parseTitleAndArtist(title, _details.value.artist)
         fetchJob = viewModelScope.launch {
-            val bytes = artworkRepository.remoteArtwork(title)
+            val entity = repository.findMedia(uri)
+            val fallbackArtist = entity?.let { parseTitleAndArtist(it.name, "").second }.orEmpty()
+            val bytes = artworkRepository.remoteArtwork(
+                forceTitle.first,
+                _details.value.artist.ifBlank { fallbackArtist.ifBlank { forceTitle.second } }
+            )
             val bitmap = bytes?.let { artworkRepository.decode(it) }
             if (bytes != null && bitmap != null) {
                 artworkRepository.cacheRemote(uri, bytes)
-                _cover.value = CoverUiState(bitmap = bitmap, status = CoverStatus.Ready)
-            } else {
+                refreshQueueArtwork(uri)
+                if (coverUri == uri) {
+                    _cover.value = CoverUiState(bitmap = bitmap, status = CoverStatus.Ready)
+                }
+            } else if (coverUri == uri) {
                 _cover.value = _cover.value.copy(status = CoverStatus.NotFound)
             }
         }
     }
 
+    /** 把已落盘的封面 Uri 写回队列中所有对应条目，触发 ExoPlayer 元数据变化以刷新通知栏封面。 */
+    private fun refreshQueueArtwork(mediaUri: String) {
+        val c = controller ?: return
+        val artUri = artworkRepository.cachedArtworkUri(mediaUri) ?: return
+        for (index in 0 until c.mediaItemCount) {
+            val item = c.getMediaItemAt(index)
+            if (item.mediaId == mediaUri && item.mediaMetadata.artworkUri != artUri) {
+                val metadata = item.mediaMetadata.buildUpon()
+                    .setArtworkUri(artUri)
+                    .build()
+                c.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
+            }
+        }
+    }
+
     fun mediaController(): MediaController? = controller
+
+    // ===== 歌词：点一下才联网，优先读本机缓存 =====
+
+    private var lyricsUri: String? = null
+    private var lyricsJob: Job? = null
+
+    /** 切歌时只查本机缓存；没有缓存就停在「未获取」，等用户点击再联网。 */
+    private fun refreshLyrics(uri: String) {
+        if (uri == lyricsUri) return
+        lyricsUri = uri
+        lyricsJob?.cancel()
+        _lyrics.value = LyricsUiState()
+        if (uri.isBlank()) return
+        lyricsJob = viewModelScope.launch {
+            val cached = lyricsRepository.cached(uri)
+            if (cached != null) {
+                if (lyricsUri == uri) _lyrics.value = LyricsUiState(LyricsStatus.Ready, cached)
+                return@launch
+            }
+            // 离线兜底：查找与音频同目录、同名的 .lrc 文件。
+            val treeUri = repository.findMedia(uri)?.treeUri
+            val sidecar = lyricsRepository.localSidecar(uri, treeUri)
+            if (sidecar != null && lyricsUri == uri) {
+                _lyrics.value = LyricsUiState(LyricsStatus.Ready, sidecar)
+            }
+        }
+    }
+
+    /** 由用户手动触发：用歌名与演唱者在线搜索歌词，找到后缓存到本机；已有歌词时强制重搜。 */
+    fun fetchLyrics() {
+        val uri = lyricsUri
+        val snapshot = _playerState.value
+        if (uri.isNullOrBlank() || snapshot.title.isBlank()) return
+        if (_lyrics.value.status == LyricsStatus.Loading) return
+        val force = _lyrics.value.status == LyricsStatus.Ready
+        _lyrics.value = LyricsUiState(LyricsStatus.Loading)
+        lyricsJob?.cancel()
+        val tagArtist = _details.value.artist
+        val (cleanTitle, titleArtist) = parseTitleAndArtist(snapshot.title, tagArtist)
+        lyricsJob = viewModelScope.launch {
+            val fallbackArtist = repository.findMedia(uri)
+                ?.let { parseTitleAndArtist(it.name, "").second }.orEmpty()
+            val artist = tagArtist.ifBlank { fallbackArtist.ifBlank { titleArtist } }
+            val found = lyricsRepository.fetch(uri, cleanTitle, artist, snapshot.durationMs, force = force)
+            if (lyricsUri != uri) return@launch
+            _lyrics.value = if (found != null) {
+                LyricsUiState(LyricsStatus.Ready, found)
+            } else {
+                LyricsUiState(LyricsStatus.NotFound)
+            }
+        }
+    }
+
+    fun setDisplayMode(mode: PlayerDisplayMode) {
+        if (_displayMode.value == mode) return
+        loopPrefs.edit().putString("display_mode", mode.name).apply()
+        _displayMode.value = mode
+    }
+
+    /** 歌词点击某一行后跳转到对应时间点。 */
+    fun seekTo(positionMs: Long) {
+        controller?.seekTo(positionMs.coerceAtLeast(0L))
+    }
 
     // ===== 播放页背景设置 =====
 
@@ -557,23 +719,32 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun playlistTracks(playlistId: Long): Flow<List<PlaylistTrackEntity>> =
         repository.observePlaylistTracks(playlistId)
 
+    /**
+     * 播放当前媒体列表（如媒体库筛选结果、某个文件夹）：
+     * 整列一次性入队，从 [startIndex] 开始播放，ExoPlayer 会按循环模式自动连播下一首。
+     */
+    fun playList(items: List<MediaEntity>, startIndex: Int = 0) {
+        if (items.isEmpty()) return
+        val c = controller ?: return
+        leaveFocusPlayback()
+        abandonGuide()
+        c.volume = 1f
+        applyLoopMode(c)
+        val index = startIndex.coerceIn(0, items.size - 1)
+        c.setMediaItems(items.map { it.toMediaItem() }, index, 0L)
+        c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
+            .build()
+        c.prepare()
+        c.play()
+    }
+
     /** 播放整个歌单，从第 startIndex 首开始。 */
     fun playPlaylist(playlistId: Long, startIndex: Int = 0) {
         viewModelScope.launch {
             val items = repository.playlistMedia(playlistId)
             if (items.isEmpty()) return@launch
-            val c = controller ?: return@launch
-            leaveFocusPlayback()
-            abandonGuide()
-            c.volume = 1f
-            applyLoopMode(c)
-            val index = startIndex.coerceIn(0, items.size - 1)
-            c.setMediaItems(items.map { it.toMediaItem() }, index, 0L)
-            c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
-                .build()
-            c.prepare()
-            c.play()
+            playList(items, startIndex)
         }
     }
 
@@ -588,7 +759,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun playNext(item: MediaEntity): PlayNextResult {
         val c = controller ?: return PlayNextResult.Failed
-        if (c.mediaItemCount == 0) {
+        if (c.mediaItemCount == 0 || isSpecialLoopMedia(c.currentMediaItem?.mediaId)) {
+            leaveFocusPlayback()
+            abandonGuide()
+            c.volume = 1f
+            applyLoopMode(c)
             c.setMediaItems(listOf(item.toMediaItem()), 0, 0L)
             c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoModePreferred)
@@ -629,7 +804,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun addToQueue(items: List<MediaEntity>): Int {
         val c = controller ?: return 0
         if (items.isEmpty()) return 0
-        if (c.mediaItemCount == 0) {
+        if (c.mediaItemCount == 0 || isSpecialLoopMedia(c.currentMediaItem?.mediaId)) {
             leaveFocusPlayback()
             abandonGuide()
             c.volume = 1f
@@ -669,6 +844,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             onResult(deleted.size)
         }
     }
+
+    private fun isSpecialLoopMedia(id: String?): Boolean =
+        id != null && (FocusSource.isFocus(id) || AmbientLibrary.fromMediaId(id) != null)
 
     private fun removeFromQueueByUris(uris: Set<String>) {
         val c = controller ?: return
@@ -713,7 +891,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val options = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
         val current = c.playbackParameters.speed
         val index = options.indexOfFirst { it == current }
-        c.setPlaybackSpeed(options[(index + 1) % options.size])
+        setSpeed(options[(index + 1) % options.size])
+    }
+
+    /** 设置播放倍速（0.5x–3.0x），由播放页的倍速刻度尺调用。 */
+    fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        controller?.setPlaybackSpeed(clamped)
+        _playerState.update { it.copy(speed = clamped) }
+    }
+
+    /** 「只应用到当前节目」：开启后切歌自动回到 1.0x。 */
+    fun setSpeedOnlyCurrent(enabled: Boolean) {
+        speedOnlyCurrent = enabled
+        loopPrefs.edit().putBoolean("speed_only_current", enabled).apply()
+        _playerState.update { it.copy(speedOnlyCurrent = enabled) }
     }
 
     /** 切换「仅音频 / 视频画面」，不影响播放进度。 */
@@ -735,24 +927,38 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 定时入睡：到点后自动暂停播放。 */
+    /** 定时入睡：到点后自动暂停播放；截止时间持久化，由播放服务在后台继续执行。 */
     fun setSleepMinutes(minutes: Int) {
         sleepJob?.cancel()
         if (minutes <= 0) {
-            _sleep.value = SleepUiState()
+            clearSleepTimer()
             return
         }
-        sleepEndAt = SystemClock.elapsedRealtime() + minutes * 60_000L
+        val durationMs = minutes * 60_000L
+        sleepEndAt = System.currentTimeMillis() + durationMs
+        loopPrefs.edit()
+            .putString(PlaybackService.KEY_SLEEP_MODE, SleepMode.Countdown.name)
+            .putLong(PlaybackService.KEY_SLEEP_END_AT, sleepEndAt)
+            .apply()
         _sleep.value = SleepUiState(
             mode = SleepMode.Countdown,
-            remainingMs = minutes * 60_000L,
+            remainingMs = durationMs,
             minutes = minutes
         )
+        launchSleepCountdownJob()
+    }
+
+    private fun launchSleepCountdownJob() {
+        sleepJob?.cancel()
         sleepJob = viewModelScope.launch {
             while (isActive) {
-                val remaining = sleepEndAt - SystemClock.elapsedRealtime()
-                if (remaining <= 0L) {
-                    controller?.pause()
+                val remaining = sleepEndAt - System.currentTimeMillis()
+                val stillCountdown = loopPrefs.getString(
+                    PlaybackService.KEY_SLEEP_MODE,
+                    SleepMode.Off.name
+                ) == SleepMode.Countdown.name
+                if (remaining <= 0L || !stillCountdown) {
+                    if (remaining <= 0L) clearSleepTimerPrefOnly()
                     _sleep.value = SleepUiState()
                     break
                 }
@@ -762,22 +968,51 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 当前文件播完后暂停。 */
+    private fun restoreSleepTimer() {
+        when (loopPrefs.getString(PlaybackService.KEY_SLEEP_MODE, SleepMode.Off.name)) {
+            SleepMode.Countdown.name -> {
+                val endAt = loopPrefs.getLong(PlaybackService.KEY_SLEEP_END_AT, 0L)
+                val remaining = endAt - System.currentTimeMillis()
+                if (endAt > 0L && remaining > 0L) {
+                    sleepEndAt = endAt
+                    _sleep.value = SleepUiState(
+                        mode = SleepMode.Countdown,
+                        remainingMs = remaining,
+                        minutes = ((remaining + 59_999L) / 60_000L).toInt()
+                    )
+                    launchSleepCountdownJob()
+                } else {
+                    clearSleepTimer()
+                }
+            }
+
+            SleepMode.EndOfTrack.name -> {
+                _sleep.value = SleepUiState(mode = SleepMode.EndOfTrack)
+            }
+        }
+    }
+
+    /** 当前文件播完后暂停（由播放服务监听曲末并执行）。 */
     fun setSleepEndOfTrack() {
         sleepJob?.cancel()
+        loopPrefs.edit()
+            .putString(PlaybackService.KEY_SLEEP_MODE, SleepMode.EndOfTrack.name)
+            .remove(PlaybackService.KEY_SLEEP_END_AT)
+            .apply()
         _sleep.value = SleepUiState(mode = SleepMode.EndOfTrack)
     }
 
     fun clearSleepTimer() {
         sleepJob?.cancel()
+        clearSleepTimerPrefOnly()
         _sleep.value = SleepUiState()
     }
 
-    private fun pauseIfEndOfTrackTimer() {
-        if (_sleep.value.mode == SleepMode.EndOfTrack) {
-            controller?.pause()
-            _sleep.value = SleepUiState()
-        }
+    private fun clearSleepTimerPrefOnly() {
+        loopPrefs.edit()
+            .remove(PlaybackService.KEY_SLEEP_MODE)
+            .remove(PlaybackService.KEY_SLEEP_END_AT)
+            .apply()
     }
 
     // ===== 专注模式：白噪音 / 冥想音乐 / 自定义声音 与专注计时 =====
@@ -869,6 +1104,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             c.prepare()
             c.play()
             _focus.update { it.copy(preparing = false) }
+            if (_focus.value.durationMin > 0 && !_focus.value.running) {
+                startFocusTimerCountdown(resetToFull = _focus.value.remainingMs <= 0L)
+            }
         }
     }
 
@@ -930,7 +1168,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (isPlayingThis || _focus.value.sourceId == sound.sourceId) {
             val fallback = FocusSource.NOISE + WhiteNoiseSound.RAIN.key
             focusJob?.cancel()
-            loopPrefs.edit().putString("focus_source", fallback).apply()
+            loopPrefs.edit()
+                .putString("focus_source", fallback)
+                .remove(PlaybackService.KEY_FOCUS_END_AT)
+                .apply()
             _focus.update { it.copy(sourceId = fallback, remainingMs = 0L, running = false) }
         }
     }
@@ -940,7 +1181,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val sourceId = _focus.value.sourceId
         if (currentFocusSourceId() == sourceId) {
-            if (c.isPlaying) c.pause() else c.play()
+            if (c.isPlaying) {
+                c.pause()
+                pauseFocusTimer()
+            } else {
+                c.play()
+                if (_focus.value.durationMin > 0) {
+                    startFocusTimerCountdown(resetToFull = _focus.value.remainingMs <= 0L)
+                }
+            }
         } else {
             restoreFocusSource(sourceId)
         }
@@ -970,19 +1219,48 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         focusJob?.cancel()
         val clamped = minutes.coerceIn(0, 240)
         loopPrefs.edit().putInt("focus_duration", clamped).apply()
-        if (clamped <= 0) {
-            _focus.update { it.copy(durationMin = 0, remainingMs = 0L, running = false) }
+        val stillPlaying = currentFocusSourceId() != null && controller?.isPlaying == true
+        _focus.update {
+            it.copy(
+                durationMin = clamped,
+                remainingMs = clamped * 60_000L,
+                running = false
+            )
+        }
+        if (clamped > 0 && stillPlaying) {
+            startFocusTimerCountdown(resetToFull = true)
+        } else {
+            loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
+        }
+    }
+
+    private fun startFocusTimerCountdown(resetToFull: Boolean) {
+        focusJob?.cancel()
+        val dur = _focus.value.durationMin
+        if (dur <= 0) {
+            loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
+            _focus.update { it.copy(remainingMs = 0L, running = false) }
             return
         }
-        focusEndAt = SystemClock.elapsedRealtime() + clamped * 60_000L
-        _focus.update {
-            it.copy(durationMin = clamped, remainingMs = clamped * 60_000L, running = true)
+        val base = if (!resetToFull && _focus.value.remainingMs > 0L) {
+            _focus.value.remainingMs
+        } else {
+            dur * 60_000L
         }
+        focusEndAt = System.currentTimeMillis() + base
+        loopPrefs.edit().putLong(PlaybackService.KEY_FOCUS_END_AT, focusEndAt).apply()
+        launchFocusCountdownJob(base)
+    }
+
+    private fun launchFocusCountdownJob(base: Long) {
+        _focus.update { it.copy(remainingMs = base, running = true) }
         focusJob = viewModelScope.launch {
             while (isActive) {
-                val remaining = focusEndAt - SystemClock.elapsedRealtime()
-                if (remaining <= 0L) {
-                    if (currentFocusSourceId() != null) controller?.pause()
+                val remaining = focusEndAt - System.currentTimeMillis()
+                val persistedEnd = loopPrefs.getLong(PlaybackService.KEY_FOCUS_END_AT, 0L)
+                if (remaining <= 0L || persistedEnd <= 0L) {
+                    loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
+                    if (remaining <= 0L && currentFocusSourceId() != null) controller?.pause()
                     _focus.update { it.copy(remainingMs = 0L, running = false) }
                     break
                 }
@@ -992,9 +1270,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun restoreFocusTimer() {
+        val endAtWall = loopPrefs.getLong(PlaybackService.KEY_FOCUS_END_AT, 0L)
+        if (endAtWall <= 0L) return
+        val remaining = endAtWall - System.currentTimeMillis()
+        if (remaining > 0L && _focus.value.durationMin > 0) {
+            focusEndAt = endAtWall
+            launchFocusCountdownJob(remaining)
+        } else {
+            loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
+        }
+    }
+
+    private fun pauseFocusTimer() {
+        if (!_focus.value.running) return
+        focusJob?.cancel()
+        val remaining = (focusEndAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
+        _focus.update { it.copy(running = false, remainingMs = remaining) }
+    }
+
     /** 开始播放音乐时退出专注计时，避免定时器误暂停音乐。 */
     private fun leaveFocusPlayback() {
         focusJob?.cancel()
+        loopPrefs.edit().remove(PlaybackService.KEY_FOCUS_END_AT).apply()
         _focus.update { it.copy(remainingMs = 0L, running = false) }
     }
 
@@ -1139,7 +1438,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (ambientKey == null) controller?.pause()
         guideJob?.cancel()
         val totalMs = lesson.minutes * 60_000L
-        guideEndAt = SystemClock.elapsedRealtime() + totalMs
+        guideLastTick = SystemClock.elapsedRealtime()
         _meditation.update {
             it.copy(
                 session = GuideSessionUi(
@@ -1158,11 +1457,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 val session = _meditation.value.session ?: break
                 if (session.lessonId != lesson.id) break
+                val now = SystemClock.elapsedRealtime()
                 if (!session.running) {
+                    guideLastTick = now
                     delay(200L)
                     continue
                 }
-                val remaining = guideEndAt - SystemClock.elapsedRealtime()
+                val delta = (now - guideLastTick).coerceIn(0L, 1_000L)
+                guideLastTick = now
+                val remaining = (session.remainingMs - delta).coerceAtLeast(0L)
                 if (remaining <= 0L) {
                     finishGuide()
                     break
@@ -1181,7 +1484,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val session = _meditation.value.session ?: return
         if (session.finished) return
         if (session.running) {
-            val remaining = (guideEndAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val remaining = (
+                session.remainingMs -
+                    (SystemClock.elapsedRealtime() - guideLastTick).coerceIn(0L, 1_000L)
+                ).coerceAtLeast(0L)
             _meditation.update {
                 it.copy(session = session.copy(running = false, remainingMs = remaining))
             }
@@ -1189,7 +1495,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 controller?.pause()
             }
         } else {
-            guideEndAt = SystemClock.elapsedRealtime() + session.remainingMs
+            guideLastTick = SystemClock.elapsedRealtime()
             _meditation.update { it.copy(session = session.copy(running = true)) }
             val ambient = AmbientLibrary.fromKey(_meditation.value.ambientKey)
             if (ambient != null && controller?.currentMediaItem?.mediaId == ambient.mediaId) {
@@ -1249,19 +1555,103 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _meditation.update { it.copy(celebration = null) }
     }
 
-    fun addFolder(uri: Uri) {
+    fun addFolder(uri: Uri, onResult: (count: Int, ok: Boolean) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             _scanning.value = true
-            runCatching { repository.addFolder(uri) }
+            val result = runCatching { repository.addFolder(uri) }
             _scanning.value = false
+            val value = result.getOrNull()
+            onResult(value ?: 0, result.isSuccess)
         }
     }
 
+    fun rescanFolder(folder: FolderEntity, onResult: (count: Int, ok: Boolean) -> Unit = { _, _ -> }) {
+        addFolder(Uri.parse(folder.treeUri), onResult)
+    }
+
     fun removeFolder(folder: FolderEntity) {
-        viewModelScope.launch { repository.removeFolder(folder) }
+        viewModelScope.launch {
+            val removed = repository.removeFolder(folder)
+            removeFromQueueByUris(removed.toSet())
+        }
+    }
+
+    // ===== 播放队列持久化与恢复 =====
+
+    /** 保存队列 uri、当前位置与进度；白噪音等专注循环不写入，避免覆盖音乐列表。 */
+    private fun persistQueue(player: Player, blocking: Boolean = false) {
+        val count = player.mediaItemCount
+        if (count > 0 && isSpecialLoopMedia(player.currentMediaItem?.mediaId)) return
+        val json = if (count == 0) {
+            null
+        } else {
+            val uris = JSONArray()
+            for (i in 0 until count) uris.put(player.getMediaItemAt(i).mediaId)
+            JSONObject()
+                .put("index", player.currentMediaItemIndex)
+                .put("pos", player.currentPosition.coerceAtLeast(0L))
+                .put("items", uris)
+                .toString()
+        }
+        if (blocking) {
+            synchronized(queuePersistLock) {
+                val editor = loopPrefs.edit()
+                if (json != null) editor.putString(KEY_SAVED_QUEUE, json) else editor.remove(KEY_SAVED_QUEUE)
+                editor.commit()
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                synchronized(queuePersistLock) {
+                    val editor = loopPrefs.edit()
+                    if (json != null) editor.putString(KEY_SAVED_QUEUE, json) else editor.remove(KEY_SAVED_QUEUE)
+                    editor.commit()
+                }
+            }
+        }
+    }
+
+    /** 冷启动连接到播放器时恢复上次队列：剔除已删除文件，暂停在原位置不自动播放。 */
+    private fun restoreSavedQueue(connected: MediaController) {
+        if (queueRestoreRequested || connected.mediaItemCount > 0) return
+        queueRestoreRequested = true
+        val raw = loopPrefs.getString(KEY_SAVED_QUEUE, null) ?: return
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                runCatching {
+                    val obj = JSONObject(raw)
+                    val arr = obj.optJSONArray("items") ?: JSONArray()
+                    val uris = buildList {
+                        for (i in 0 until arr.length()) add(arr.getString(i))
+                    }
+                    if (uris.isEmpty()) return@runCatching null
+                    val byUri = repository.mediaByUris(uris).associateBy { it.uri }
+                    val ordered = uris.mapNotNull { byUri[it] }
+                    if (ordered.isEmpty()) return@runCatching null
+                    val rawIndex = obj.optInt("index", 0).coerceIn(0, uris.lastIndex)
+                    val currentUri = uris.getOrNull(rawIndex)
+                    val targetIndex = ordered.indexOfFirst { it.uri == currentUri }
+                        .takeIf { it >= 0 } ?: rawIndex.coerceIn(0, ordered.lastIndex)
+                    val targetPos = if (ordered[targetIndex].uri == currentUri) {
+                        obj.optLong("pos", 0L).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    Triple(ordered.map { it.toMediaItem() }, targetIndex, targetPos)
+                }.getOrNull()
+            } ?: return@launch
+            withContext(Dispatchers.Main) {
+                // 查询数据库期间若用户已开始播放或队列非空，不覆盖现有播放。
+                if (connected.mediaItemCount > 0) return@withContext
+                connected.playWhenReady = false
+                connected.setMediaItems(restored.first, restored.second, restored.third)
+                connected.prepare()
+                syncState()
+            }
+        }
     }
 
     override fun onCleared() {
+        controller?.let { persistQueue(it, blocking = true) }
         ticker?.cancel()
         sleepJob?.cancel()
         focusJob?.cancel()
@@ -1273,17 +1663,24 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
-    private fun MediaEntity.toMediaItem(): MediaItem =
-        MediaItem.Builder()
+    private fun MediaEntity.toMediaItem(): MediaItem {
+        val (cleanTitle, fallbackArtist) = parseTitleAndArtist(name, "")
+        val coverUri = artworkRepository.cachedArtworkUri(uri)
+        return MediaItem.Builder()
             .setMediaId(uri)
             .setUri(uri)
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(folderName)
+                    .setTitle(cleanTitle)
+                    .setArtist(artist.ifBlank { fallbackArtist }.ifBlank { null })
+                    .apply {
+                        if (album.isNotBlank()) setAlbumTitle(album)
+                        if (coverUri != null) setArtworkUri(coverUri)
+                    }
                     .setIsBrowsable(false)
                     .setIsPlayable(true)
                     .build()
             )
             .build()
+    }
 }

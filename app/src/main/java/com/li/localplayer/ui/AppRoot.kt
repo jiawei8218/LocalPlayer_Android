@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +49,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -70,6 +76,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
@@ -124,9 +131,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -167,6 +177,32 @@ internal fun glassHeaderBackground(darkTheme: Boolean): Brush {
         listOf(colors.paper.copy(alpha = top), colors.paper.copy(alpha = bottom))
     )
 }
+
+/**
+ * 顶部系统栏安全间距（加固版）。
+ *
+ * 正常情况下使用 Compose 分发的 statusBars inset；同时用系统资源
+ * `status_bar_height` 作为下限兜底。部分国产 ROM 在超大系统字体下，状态栏时钟
+ * 实际绘制高度会超过系统上报的 inset；从磁带模式（曾沉浸式隐藏系统栏）恢复后，
+ * 个别 ROM 也可能持续下发偏小/为 0 的 inset。资源高度至少保证页面标题不被时钟压住。
+ */
+@Composable
+internal fun rememberSafeStatusBarTop(): Dp {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val resourceTop = remember(context) {
+        val res = context.resources
+        val id = res.getIdentifier("status_bar_height", "dimen", "android")
+        if (id > 0) with(density) { res.getDimensionPixelSize(id).toDp() } else 0.dp
+    }
+    val insetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    return maxOf(insetTop, resourceTop)
+}
+
+/** 用 [rememberSafeStatusBarTop] 替代单纯的 statusBarsPadding，作为顶栏间距。 */
+@Composable
+internal fun Modifier.safeStatusBarsPadding(): Modifier =
+    padding(top = rememberSafeStatusBarTop())
 
 /** 把下方内容录进图层，用于在顶栏区域重放一份模糊副本。 */
 internal fun Modifier.captureGlass(layer: GraphicsLayer): Modifier =
@@ -300,6 +336,8 @@ fun AppRoot(
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val focus by vm.focus.collectAsStateWithLifecycle()
     val meditation by vm.meditation.collectAsStateWithLifecycle()
+    val lyrics by vm.lyrics.collectAsStateWithLifecycle()
+    val displayMode by vm.displayMode.collectAsStateWithLifecycle()
 
     var homeMode by rememberSaveable { mutableStateOf(HomeMode.Media) }
 
@@ -313,13 +351,27 @@ fun AppRoot(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
+            val grantedWrite = runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+            }.isSuccess
+            if (!grantedWrite) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
             }
-            vm.addFolder(uri)
+            vm.addFolder(uri) { count, ok ->
+                Toast.makeText(
+                    context,
+                    if (ok) "已扫描到 $count 个文件" else "文件夹读取失败，请检查授权",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -359,7 +411,12 @@ fun AppRoot(
                 coverStatus = cover.status,
                 details = details,
                 background = background,
+                displayMode = displayMode,
+                lyrics = lyrics,
                 onFetchCover = vm::fetchCover,
+                onSetDisplayMode = vm::setDisplayMode,
+                onFetchLyrics = vm::fetchLyrics,
+                onSeekTo = vm::seekTo,
                 onBack = { showPlayer = false },
                 onToggle = vm::togglePlayPause,
                 onNext = vm::next,
@@ -367,12 +424,14 @@ fun AppRoot(
                 onSeekFraction = vm::seekToFraction,
                 onSeekBy = vm::seekBy,
                 onSetVideoMode = vm::setVideoMode,
-                onCycleSpeed = vm::cycleSpeed,
+                onSetSpeed = vm::setSpeed,
+                onSetSpeedOnlyCurrent = vm::setSpeedOnlyCurrent,
                 onCycleLoopMode = vm::cycleLoopMode,
                 onSelectQueueItem = vm::skipToQueueItem,
                 onSetSleepMinutes = vm::setSleepMinutes,
                 onSleepEndOfTrack = vm::setSleepEndOfTrack,
-                onClearSleep = vm::clearSleepTimer
+                onClearSleep = vm::clearSleepTimer,
+                darkTheme = darkTheme
             )
         } else {
             if (homeMode == HomeMode.Focus) {
@@ -421,7 +480,8 @@ fun AppRoot(
                     onToggleTheme = onToggleTheme,
                     onOpenSettings = { showSettings = true },
                     onAddFolder = { folderPicker.launch(null) },
-                    onPlay = vm::play,
+                    onManageFolders = { showFolders = true },
+                    onPlayList = vm::playList,
                     onPlayNext = { entity -> vm.playNext(entity) == PlayNextResult.Added },
                     onRemoveFromQueue = vm::removeFromQueue,
                     playlists = playlists,
@@ -475,7 +535,7 @@ fun AppRoot(
                 onOpenSettings = { showSettings = true },
                 onAddFolder = { folderPicker.launch(null) },
                 onManageFolders = { showFolders = true },
-                onPlay = vm::play,
+                onPlayList = vm::playList,
                 onPlayNext = { entity ->
                     val result = vm.playNext(entity)
                     val message = when (result) {
@@ -558,7 +618,16 @@ fun AppRoot(
                 showFolders = false
                 folderPicker.launch(null)
             },
-            onRemove = vm::removeFolder
+            onRemove = vm::removeFolder,
+            onRescan = { folder ->
+                vm.rescanFolder(folder) { count, ok ->
+                    Toast.makeText(
+                        context,
+                        if (ok) "已刷新「${folder.name}」，共 $count 个文件" else "刷新失败，请重新添加该文件夹",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         )
     }
 
@@ -597,7 +666,8 @@ private fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onAddFolder: () -> Unit,
     onManageFolders: () -> Unit,
-    onPlay: (MediaEntity) -> Unit,
+    /** 播放当前筛选范围内的整份列表，从点击的曲目开始，随后自动连播下一首。 */
+    onPlayList: (List<MediaEntity>, Int) -> Unit,
     onPlayNext: (MediaEntity) -> Boolean,
     onRemoveFromQueue: (MediaEntity) -> Boolean,
     playlists: List<PlaylistWithCount>,
@@ -616,6 +686,7 @@ private fun LibraryScreen(
 ) {
     val colors = AppTheme.colors
     var filter by rememberSaveable { mutableStateOf(MediaFilter.All) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf(setOf<String>()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -652,8 +723,27 @@ private fun LibraryScreen(
             MediaFilter.Video -> playlistTracksMedia.filter { it.isVideo }
         }
     }
+    val filteredPlaylistTracks = remember(visiblePlaylistTracks, searchQuery) {
+        visiblePlaylistTracks.filter { it.matchesMediaQuery(searchQuery) }
+    }
+    val baseFilteredMedia = remember(media, selectedFolder, filter) {
+        val scoped = if (selectedFolder == null) {
+            media
+        } else {
+            media.filter { it.treeUri == selectedFolder }
+        }
+        when (filter) {
+            MediaFilter.All -> scoped
+            MediaFilter.Audio -> scoped.filter { !it.isVideo }
+            MediaFilter.Video -> scoped.filter { it.isVideo }
+        }
+    }
+    val searchedMedia = remember(baseFilteredMedia, searchQuery) {
+        baseFilteredMedia.filter { it.matchesMediaQuery(searchQuery) }
+    }
+    val headerResultCount = if (selectedPlaylist != null) filteredPlaylistTracks.size else searchedMedia.size
     LaunchedEffect(folders, selectedFolder) {
-        if (selectedFolder != null && folders.none { it.name == selectedFolder }) {
+        if (selectedFolder != null && folders.none { it.treeUri == selectedFolder }) {
             selectedFolder = null
         }
     }
@@ -675,13 +765,13 @@ private fun LibraryScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = headerTopPadding + 4.dp, bottom = 12.dp)
             ) {
-                if (visiblePlaylistTracks.isEmpty()) {
+                if (filteredPlaylistTracks.isEmpty()) {
                     item(key = "playlist-empty") {
                         Text(
-                            text = if (playlistTracksMedia.isEmpty()) {
-                                "这个歌单还没有曲目，先在媒体库里长按文件加入"
-                            } else {
-                                "当前筛选下没有内容"
+                            text = when {
+                                playlistTracksMedia.isEmpty() -> "这个歌单还没有曲目，先在媒体库里长按文件加入"
+                                searchQuery.isNotBlank() -> "没有找到匹配「$searchQuery」的内容"
+                                else -> "当前筛选下没有内容"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.muted,
@@ -690,7 +780,7 @@ private fun LibraryScreen(
                     }
                 }
                 itemsIndexed(
-                    items = visiblePlaylistTracks,
+                    items = filteredPlaylistTracks,
                     key = { _, entity -> entity.uri }
                 ) { index, entity ->
                     val isSelected = entity.uri in selectedUris
@@ -707,6 +797,8 @@ private fun LibraryScreen(
                                 } else {
                                     selectedUris + entity.uri
                                 }
+                            } else if (searchQuery.isNotBlank()) {
+                                onPlayList(filteredPlaylistTracks, index)
                             } else {
                                 val absoluteIndex = playlistTracksMedia.indexOfFirst { it.uri == entity.uri }
                                 onPlayPlaylistAt(
@@ -745,22 +837,18 @@ private fun LibraryScreen(
                 },
                 label = "mediaFilter"
             ) { target ->
-                val currentFilter = target.first
-                val folderScope = target.second
-                val scoped = if (folderScope == null) {
-                    media
-                } else {
-                    media.filter { it.folderName == folderScope }
-                }
-                val currentMedia = when (currentFilter) {
-                    MediaFilter.All -> scoped
-                    MediaFilter.Audio -> scoped.filter { !it.isVideo }
-                    MediaFilter.Video -> scoped.filter { it.isVideo }
-                }
-                val currentGroups = currentMedia.groupBy { it.folderName }
+                val currentMedia = searchedMedia
+                val currentGroups = currentMedia.groupBy { it.treeUri }
                 Box(Modifier.fillMaxSize()) {
                     if (currentMedia.isEmpty() && !scanning) {
-                        EmptyLibrary(onAdd = onAddFolder, hasFolders = folders.isNotEmpty())
+                        if (searchQuery.isNotBlank()) {
+                            EmptyMediaSearchResult(
+                                query = searchQuery,
+                                onClear = { searchQuery = "" }
+                            )
+                        } else {
+                            EmptyLibrary(onAdd = onAddFolder, hasFolders = folders.isNotEmpty())
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -769,9 +857,9 @@ private fun LibraryScreen(
                                 bottom = 12.dp
                             )
                         ) {
-                            currentGroups.forEach { (folder, items) ->
-                                item(key = "header-$folder") {
-                                    FolderHeader(name = folder, count = items.size)
+                            currentGroups.forEach { (treeUri, items) ->
+                                item(key = "header-$treeUri") {
+                                    FolderHeader(name = items.first().folderName, count = items.size)
                                 }
                                 items(items = items, key = { it.uri }) { entity ->
                                     val isSelected = entity.uri in selectedUris
@@ -789,7 +877,12 @@ private fun LibraryScreen(
                                                     selectedUris + entity.uri
                                                 }
                                             } else {
-                                                onPlay(entity)
+                                                // 把当前筛选/文件夹范围内的整列交给播放器，
+                                                // 从点击的这一首开始，ExoPlayer 会自动连播下一首。
+                                                val startIndex = currentMedia
+                                                    .indexOfFirst { it.uri == entity.uri }
+                                                    .coerceAtLeast(0)
+                                                onPlayList(currentMedia, startIndex)
                                             }
                                         },
                                         onLongClick = {
@@ -870,7 +963,8 @@ private fun LibraryScreen(
 
                     val scopeLabel = when {
                         selectedPlaylist != null -> "歌单 · ${selectedPlaylist.name}"
-                        selectedFolder != null -> "文件夹 · $selectedFolder"
+                        selectedFolder != null ->
+                            "文件夹 · ${folders.firstOrNull { it.treeUri == selectedFolder }?.name.orEmpty()}"
                         else -> null
                     }
                     if (scopeLabel != null) {
@@ -921,6 +1015,13 @@ private fun LibraryScreen(
                             }
                         }
                     }
+
+                    MediaSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        resultCount = headerResultCount,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 8.dp)
+                    )
 
                     if (scanning) {
                         LinearProgressIndicator(
@@ -1056,11 +1157,11 @@ private fun LibraryScreen(
             selectedIndex = if (selectedFolder == null) {
                 0
             } else {
-                folders.indexOfFirst { it.name == selectedFolder } + 1
+                folders.indexOfFirst { it.treeUri == selectedFolder }.let { if (it >= 0) it + 1 else 0 }
             },
             onSelect = { index ->
                 selectedPlaylistId = null
-                selectedFolder = if (index == 0) null else folders[index - 1].name
+                selectedFolder = if (index == 0) null else folders[index - 1].treeUri
                 showFolderScope = false
             },
             onDismiss = { showFolderScope = false }
@@ -1092,7 +1193,7 @@ private fun SelectionHeader(count: Int, onExit: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .safeStatusBarsPadding()
             .padding(start = 8.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1199,7 +1300,8 @@ private fun DualPaneScreen(
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
     onAddFolder: () -> Unit,
-    onPlay: (MediaEntity) -> Unit,
+    onManageFolders: () -> Unit,
+    onPlayList: (List<MediaEntity>, Int) -> Unit,
     onPlayNext: (MediaEntity) -> Boolean,
     onRemoveFromQueue: (MediaEntity) -> Boolean,
     playlists: List<PlaylistWithCount>,
@@ -1223,6 +1325,7 @@ private fun DualPaneScreen(
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var mediaFilter by rememberSaveable { mutableStateOf(MediaFilter.All) }
+    var dualSearchQuery by rememberSaveable { mutableStateOf("") }
     var splitFraction by remember { mutableStateOf(prefs.getFloat("split", 0.36f)) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf(setOf<String>()) }
@@ -1256,18 +1359,19 @@ private fun DualPaneScreen(
     var dragDelta by remember { mutableStateOf(0f) }
     val rowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
 
-    val folderCounts = remember(media) { media.groupingBy { it.folderName }.eachCount() }
-    val rightFiles = remember(media, selectedFolder, mediaFilter) {
+    val folderCounts = remember(media) { media.groupingBy { it.treeUri }.eachCount() }
+    val rightFiles = remember(media, selectedFolder, mediaFilter, dualSearchQuery) {
         val scoped = if (selectedFolder == null) {
             media
         } else {
-            media.filter { it.folderName == selectedFolder }
+            media.filter { it.treeUri == selectedFolder }
         }
-        when (mediaFilter) {
+        val typeFiltered = when (mediaFilter) {
             MediaFilter.All -> scoped
             MediaFilter.Audio -> scoped.filter { !it.isVideo }
             MediaFilter.Video -> scoped.filter { it.isVideo }
         }
+        typeFiltered.filter { it.matchesMediaQuery(dualSearchQuery) }
     }
     val selectedEntities = remember(media, selectedUris) {
         media.filter { it.uri in selectedUris }
@@ -1301,7 +1405,7 @@ private fun DualPaneScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .statusBarsPadding()
+                                .safeStatusBarsPadding()
                                 .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1356,9 +1460,9 @@ private fun DualPaneScreen(
                             items(folders, key = { it.treeUri }) { folder ->
                                 DualEntry(
                                     label = folder.name,
-                                    count = folderCounts[folder.name] ?: 0,
-                                    selected = selectedFolder == folder.name,
-                                    onClick = { selectedFolder = folder.name }
+                                    count = folderCounts[folder.treeUri] ?: 0,
+                                    selected = selectedFolder == folder.treeUri,
+                                    onClick = { selectedFolder = folder.treeUri }
                                 )
                             }
                             item(key = "add") {
@@ -1474,14 +1578,16 @@ private fun DualPaneScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
+                            .safeStatusBarsPadding()
                             .padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = if (tab == DualTab.Folders) {
-                                    selectedFolder ?: "全部文件"
+                                    selectedFolder?.let { id ->
+                                        folders.firstOrNull { it.treeUri == id }?.name ?: "全部文件"
+                                    } ?: "全部文件"
                                 } else {
                                     selectedPlaylist?.name ?: "歌单"
                                 },
@@ -1507,6 +1613,13 @@ private fun DualPaneScreen(
                                 tint = colors.accentText
                             )
                         }
+                        IconButton(onClick = onManageFolders) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = "管理文件夹",
+                                tint = colors.accentText
+                            )
+                        }
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 imageVector = Icons.Filled.Settings,
@@ -1516,11 +1629,24 @@ private fun DualPaneScreen(
                         }
                     }
 
+                    if (tab == DualTab.Folders) {
+                        MediaSearchBar(
+                            query = dualSearchQuery,
+                            onQueryChange = { dualSearchQuery = it },
+                            resultCount = rightFiles.size,
+                            modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
+                        )
+                    }
+
                     Box(Modifier.weight(1f)) {
                         if (tab == DualTab.Folders) {
                             if (rightFiles.isEmpty()) {
                                 Text(
-                                    text = "这个范围里还没有文件",
+                                    text = if (dualSearchQuery.isNotBlank()) {
+                                        "没有找到匹配「$dualSearchQuery」的内容"
+                                    } else {
+                                        "这个范围里还没有文件"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.muted,
                                     modifier = Modifier.padding(24.dp)
@@ -1530,7 +1656,7 @@ private fun DualPaneScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(bottom = 12.dp)
                                 ) {
-                                    items(items = rightFiles, key = { it.uri }) { entity ->
+                                    itemsIndexed(items = rightFiles, key = { _, it -> it.uri }) { index, entity ->
                                         val isSelected = entity.uri in selectedUris
                                         MediaRow(
                                             entity = entity,
@@ -1546,7 +1672,7 @@ private fun DualPaneScreen(
                                                         selectedUris + entity.uri
                                                     }
                                                 } else {
-                                                    onPlay(entity)
+                                                    onPlayList(rightFiles, index)
                                                 }
                                             },
                                             onLongClick = {
@@ -2257,7 +2383,7 @@ private fun LibraryHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .safeStatusBarsPadding()
             .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2672,6 +2798,11 @@ private fun MediaRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = buildString {
+                    val subPrefix = entity.artist.ifBlank { entity.path }
+                    if (subPrefix.isNotEmpty()) {
+                        append(subPrefix)
+                        append(" · ")
+                    }
                     append(if (entity.isVideo) "视频" else "音频")
                     if (entity.durationMs > 0) {
                         append(" · ")
@@ -2739,6 +2870,120 @@ private fun PlayingBars(color: Color) {
                     .clip(RoundedCornerShape(2.dp))
                     .background(color)
             )
+        }
+    }
+}
+
+/** 歌名 / 文件名 / 歌手 / 专辑匹配：忽略大小写与首尾空格，支持空格分隔多个关键词。 */
+private fun MediaEntity.matchesMediaQuery(query: String): Boolean {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return true
+    val haystack = listOf(title, name, artist, album)
+        .joinToString("\n")
+        .lowercase()
+    return tokens.all { token -> token in haystack }
+}
+
+@Composable
+private fun MediaSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    resultCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    val keyboard = LocalSoftwareKeyboardController.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(CircleShape)
+            .background(colors.tile)
+            .border(0.5.dp, colors.hairline, CircleShape)
+            .padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = null,
+            tint = colors.muted,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accentText),
+            modifier = Modifier.weight(1f),
+            decorationBox = { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "搜索歌名、歌手、专辑或文件名",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        )
+        if (query.isNotEmpty()) {
+            Text(
+                text = "$resultCount 项",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "清空搜索",
+                    tint = colors.muted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyMediaSearchResult(query: String, onClear: () -> Unit) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "没有找到匹配「$query」的内容",
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.ink,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "试试歌名、歌手、专辑或文件名里的关键词",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted
+        )
+        Spacer(Modifier.height(16.dp))
+        TextButton(onClick = onClear) {
+            Text("清空搜索", color = colors.accentText)
         }
     }
 }
@@ -2916,7 +3161,8 @@ private fun FolderSheet(
     folders: List<FolderEntity>,
     onDismiss: () -> Unit,
     onAddFolder: () -> Unit,
-    onRemove: (FolderEntity) -> Unit
+    onRemove: (FolderEntity) -> Unit,
+    onRescan: (FolderEntity) -> Unit
 ) {
     val colors = AppTheme.colors
     ModalBottomSheet(
@@ -2976,6 +3222,9 @@ private fun FolderSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    TextButton(onClick = { onRescan(folder) }) {
+                        Text("刷新", color = colors.accentText)
+                    }
                     TextButton(onClick = { onRemove(folder) }) {
                         Text("移除", color = MaterialTheme.colorScheme.error)
                     }

@@ -23,8 +23,8 @@ android {
         applicationId = "com.li.localplayer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "3.2"
+        versionCode = 32
+        versionName = "3.11"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -97,4 +97,15 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// 编译完成后把调试包复制到项目根目录，文件名带上版本号，如 本地播放器-v3.8.apk。
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    doLast {
+        val apk = file("build/outputs/apk/debug/app-debug.apk")
+        if (apk.exists()) {
+            val versionName = android.defaultConfig.versionName ?: "debug"
+            apk.copyTo(rootProject.file("本地播放器-v$versionName.apk"), overwrite = true)
+        }
+    }
 }

@@ -391,11 +391,13 @@ private fun FocusNowCard(
     val colors = AppTheme.colors
     val timerText = when {
         running -> formatClock(remainingMs)
+        remainingMs > 0L -> formatClock(remainingMs)
         durationMin > 0 -> "$durationMin 分钟"
         else -> "不限时"
     }
     val timerCaption = when {
         running -> "剩余专注时间"
+        remainingMs > 0L && remainingMs != durationMin * 60_000L -> "计时已暂停 · 播放后继续"
         durationMin > 0 -> "点开始后按此时长计时"
         else -> "不限时，随时手动停止"
     }

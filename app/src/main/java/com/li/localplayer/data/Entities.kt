@@ -22,7 +22,9 @@ data class MediaEntity(
     val isVideo: Boolean,
     val sizeBytes: Long,
     val durationMs: Long,
-    val addedAt: Long
+    val addedAt: Long,
+    val artist: String = "",
+    val album: String = ""
 )
 
 @Entity(tableName = "playlists")

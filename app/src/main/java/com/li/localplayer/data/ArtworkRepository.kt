@@ -34,17 +34,37 @@ class ArtworkRepository(private val context: Context) {
         if (cached.exists()) {
             runCatching { cached.readBytes() }.getOrNull()
         } else {
-            readEmbedded(uri)
+            val embedded = readEmbedded(uri)
+            if (embedded != null) {
+                // 落盘后 MediaItem 可直接引用本地封面 Uri 作为通知栏封面。
+                runCatching { cached.writeBytes(embedded) }
+            }
+            embedded
         }
     }
 
-    /** 在线搜索：先专辑封面，再歌手图片，最后用 iTunes 兜底。 */
-    suspend fun remoteArtwork(title: String): ByteArray? = withContext(Dispatchers.IO) {
-        fetchFromDeezer(title) ?: fetchFromITunes(title)
+    /**
+     * 已缓存到磁盘的封面文件 Uri，供 MediaItem 元数据直接引用。
+     * 附带文件修改时间作为版本参数，覆盖缓存后 Uri 变化可让通知栏图片缓存立即刷新。
+     */
+    fun cachedArtworkUri(uri: String): Uri? {
+        val file = cacheFile(uri)
+        return if (file.exists() && file.length() > 0L) {
+            Uri.fromFile(file).buildUpon()
+                .appendQueryParameter("v", file.lastModified().toString())
+                .build()
+        } else {
+            null
+        }
     }
 
-    /** 缓存已下载的封面，之后离线也能直接显示。 */
-    fun cacheRemote(uri: String, bytes: ByteArray) {
+    /** 在线搜索：带上演唱者一起搜，先专辑封面，再歌手图片，最后用 iTunes 兜底。 */
+    suspend fun remoteArtwork(title: String, artist: String): ByteArray? = withContext(Dispatchers.IO) {
+        fetchFromDeezer(title, artist) ?: fetchFromITunes(title, artist)
+    }
+
+    /** 缓存已下载的封面，之后离线也能直接显示。在 IO 线程写盘避免阻塞主线程。 */
+    suspend fun cacheRemote(uri: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
         runCatching { cacheFile(uri).writeBytes(bytes) }
     }
 
@@ -77,8 +97,16 @@ class ArtworkRepository(private val context: Context) {
     private fun MediaMetadataRetriever.metadata(key: Int): String =
         extractMetadata(key)?.trim().orEmpty()
 
-    fun decode(bytes: ByteArray): Bitmap? = runCatching {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    /** 解码封面；播放页最大只显示到约 1000px，更大的原图按 2 的倍数缩小，避免占用过多内存。 */
+    fun decode(bytes: ByteArray, maxEdge: Int = 1024): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxEdge || bounds.outHeight / (sample * 2) >= maxEdge) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }.getOrNull()
 
     private fun cacheFile(uri: String): File = File(cacheDir, "${uri.hashCode()}.img")
@@ -95,14 +123,22 @@ class ArtworkRepository(private val context: Context) {
         }
     }
 
-    private fun fetchFromDeezer(title: String): ByteArray? {
+    private fun fetchFromDeezer(title: String, artist: String): ByteArray? {
         return try {
-            val query = URLEncoder.encode(title, "UTF-8")
-            val body = httpGetText("https://api.deezer.com/search?q=$query&limit=1") ?: return null
+            val keyword = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+            val body = httpGetText("https://api.deezer.com/search?q=${encode(keyword)}&limit=5")
+                ?: return null
             val data = JSONObject(body).optJSONArray("data") ?: return null
-            val first = data.optJSONObject(0) ?: return null
-            val albumUrl = first.optJSONObject("album")?.optString("cover_xl").orEmpty()
-            val artistUrl = first.optJSONObject("artist")?.optString("picture_xl").orEmpty()
+            // 搜索是模糊匹配，只采用歌名对得上的结果，避免同名歌曲或翻唱拿错封面。
+            val best = (0 until data.length())
+                .mapNotNull { data.optJSONObject(it) }
+                .firstOrNull {
+                    titleMatches(title, it.optString("title")) &&
+                        artistMatches(artist, it.optJSONObject("artist")?.optString("name").orEmpty())
+                }
+                ?: return null
+            val albumUrl = best.optJSONObject("album")?.optString("cover_xl").orEmpty()
+            val artistUrl = best.optJSONObject("artist")?.optString("picture_xl").orEmpty()
             val imageUrl = albumUrl.ifBlank { artistUrl }
             if (imageUrl.isBlank()) null else httpGetBytes(imageUrl)
         } catch (t: Throwable) {
@@ -110,16 +146,23 @@ class ArtworkRepository(private val context: Context) {
         }
     }
 
-    private fun fetchFromITunes(title: String): ByteArray? {
+    private fun fetchFromITunes(title: String, artist: String): ByteArray? {
         return try {
-            val query = URLEncoder.encode(title, "UTF-8")
+            val keyword = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
             val body = httpGetText(
-                "https://itunes.apple.com/search?term=$query&media=music&entity=song&limit=1"
+                "https://itunes.apple.com/search?term=${encode(keyword)}&media=music&entity=song&limit=5"
             ) ?: return null
             val results = JSONObject(body).optJSONArray("results") ?: return null
-            val artwork = results.optJSONObject(0)?.optString("artworkUrl100").orEmpty()
+            val artwork = (0 until results.length())
+                .mapNotNull { results.optJSONObject(it) }
+                .firstOrNull {
+                    titleMatches(title, it.optString("trackName")) &&
+                        artistMatches(artist, it.optString("artistName"))
+                }
+                ?.optString("artworkUrl100")
+                .orEmpty()
             if (artwork.isBlank()) return null
-            httpGetBytes(artwork.replace("100x100bb", "600x600bb"))
+            httpGetBytes(artwork.replace("100x100bb", "1000x1000bb"))
         } catch (t: Throwable) {
             null
         }
@@ -155,4 +198,36 @@ class ArtworkRepository(private val context: Context) {
     } catch (t: Throwable) {
         null
     }
+
+    private fun encode(text: String): String =
+        URLEncoder.encode(text.trim(), "UTF-8").replace("+", "%20")
 }
+
+/**
+ * 歌名是否对得上：忽略大小写、标点和括号里的版本说明（如 Live / Remastered），
+ * 剩下的部分完全一致即匹配；短歌名（如「晴天」）不做包含匹配，避免撞上「晴天娃娃」。
+ */
+internal fun titleMatches(expected: String, candidate: String): Boolean {
+    val left = normalizeTitle(expected)
+    val right = normalizeTitle(candidate)
+    if (left.isEmpty() || right.isEmpty()) return left == right
+    if (left == right) return true
+    val shorter = minOf(left.length, right.length)
+    return shorter >= 3 && (left.contains(right) || right.contains(left))
+}
+
+/**
+ * 歌手是否对得上：已知演唱者时要求候选歌手也能对上（忽略大小写与空格标点），
+ * 未知演唱者（本地标签为空）时退回仅按歌名与时长匹配。
+ */
+internal fun artistMatches(expected: String, candidate: String): Boolean {
+    val left = normalizeTitle(expected)
+    if (left.isEmpty()) return true
+    val right = normalizeTitle(candidate)
+    if (right.isEmpty()) return false
+    return left == right || left.contains(right) || right.contains(left)
+}
+
+private fun normalizeTitle(text: String): String = text.lowercase()
+    .replace(Regex("""\([^)]*\)|（[^）]*）|【[^】]*】|\[[^\]]*]"""), "")
+    .filter { it.isLetterOrDigit() }

@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 仅供用户手动点击“获取封面”时使用，播放与媒体库完全不联网 -->
+    <!-- 仅供用户手动点击「获取封面」「获取歌词」时使用，播放与媒体库完全不联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

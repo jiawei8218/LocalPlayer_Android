@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -37,6 +38,15 @@ interface MediaDao {
 
     @Query("SELECT * FROM media_items WHERE uri IN (:uris)")
     suspend fun byUris(uris: List<String>): List<MediaEntity>
+
+    @Query("SELECT uri FROM media_items WHERE treeUri = :treeUri")
+    suspend fun urisByTree(treeUri: String): List<String>
+
+    @Transaction
+    suspend fun replaceTree(treeUri: String, items: List<MediaEntity>) {
+        deleteByTree(treeUri)
+        if (items.isNotEmpty()) insertAll(items)
+    }
 }
 
 @Dao
@@ -75,4 +85,20 @@ interface PlaylistDao {
 
     @Query("UPDATE playlist_tracks SET position = :position WHERE playlistId = :playlistId AND uri = :uri")
     suspend fun updatePosition(playlistId: Long, uri: String, position: Int)
+
+    @Query("DELETE FROM playlist_tracks WHERE uri NOT IN (SELECT uri FROM media_items)")
+    suspend fun deleteOrphanTracks()
+
+    @Transaction
+    suspend fun deletePlaylistFully(playlistId: Long) {
+        deleteTracks(playlistId)
+        deletePlaylist(playlistId)
+    }
+
+    @Transaction
+    suspend fun applyOrder(playlistId: Long, orderedUris: List<String>) {
+        orderedUris.forEachIndexed { index, uri ->
+            updatePosition(playlistId, uri, index)
+        }
+    }
 }
